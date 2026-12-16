@@ -133,7 +133,7 @@ def _run(args, logger: EventLogger, llm_factory: LLMFactory, config, toolbox_hoo
             return build_error_result(request, constraints.scene_id, "LLM_FAILURE",
                                       f"LLM configuration error: {e}", state)
     if cfg is not None:
-        logger.add_secret(cfg.api_key)
+        logger.add_secret(cfg.secret)
         logger.event("config", **cfg.masked())
 
     llm = llm_factory(cfg, logger)

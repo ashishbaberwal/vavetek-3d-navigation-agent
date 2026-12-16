@@ -37,14 +37,44 @@ def test_config_masks_key():
 
 
 def test_ollama_defaults_and_inline_comment():
-    c = load_config({"LLM_PROVIDER": "ollama   # local", "LLM_MODEL": "qwen2.5:7b"})
+    c = load_config({"LLM_PROVIDER": "ollama   # local", "OLLAMA_MODEL": "qwen2.5:7b"})
     assert c.base_url == "http://localhost:11434/v1" and c.api_key == "ollama"
+    assert c.secret == ""        # the placeholder is not redacted from logs
+
+
+def test_provider_switch_is_one_setting():
+    """Both blocks in .env (as in .env.example); flipping LLM_PROVIDER alone switches."""
+    env = {"LLM_BASE_URL": "https://tokenharbor.ai/v1", "LLM_API_KEY": KEY, "LLM_MODEL": "remote-m",
+           "OLLAMA_BASE_URL": "http://localhost:11434/v1", "OLLAMA_MODEL": "qwen2.5:7b"}
+    remote = load_config({**env, "LLM_PROVIDER": "openai_compatible"})
+    local = load_config({**env, "LLM_PROVIDER": "ollama"})
+    assert (remote.base_url, remote.model, remote.api_key) == ("https://tokenharbor.ai/v1", "remote-m", KEY)
+    assert (local.base_url, local.model) == ("http://localhost:11434/v1", "qwen2.5:7b")
+    assert local.api_key != KEY             # the remote key is never sent to Ollama
+
+
+def test_env_example_switches_with_one_line():
+    from dotenv import dotenv_values
+    from conftest import ROOT
+    env = {k: v or "" for k, v in dotenv_values(ROOT / ".env.example").items()}
+    env["LLM_API_KEY"], env["LLM_MODEL"] = KEY, "m"
+    assert load_config(env).provider == "openai_compatible"
+    local = load_config({**env, "LLM_PROVIDER": "ollama"})
+    assert local.base_url.startswith("http://localhost:11434") and local.api_key != KEY
+
+
+def test_url_credentials_rejected_and_not_logged():
+    with pytest.raises(ConfigError, match="username or password"):
+        cfg(LLM_BASE_URL="https://user:pw@example.invalid/v1")
+    assert cfg(LLM_BASE_URL="https://example.invalid:8443/v1").masked()["base_url_host"] == "example.invalid:8443"
 
 
 @pytest.mark.parametrize("over, var", [
     ({"LLM_API_KEY": ""}, "LLM_API_KEY"), ({"LLM_MODEL": ""}, "LLM_MODEL"),
     ({"LLM_BASE_URL": ""}, "LLM_BASE_URL"), ({"LLM_PROVIDER": "acme"}, "LLM_PROVIDER"),
     ({"LLM_TIMEOUT_SECONDS": "-1"}, "LLM_TIMEOUT_SECONDS"),
+    ({"LLM_PROVIDER": "ollama"}, "OLLAMA_MODEL"),
+    ({"LLM_BASE_URL": "ftp://example.invalid"}, "LLM_BASE_URL"),
 ])
 def test_config_errors_name_the_variable(over, var):
     with pytest.raises(ConfigError, match=var) as e:

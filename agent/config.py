@@ -1,9 +1,13 @@
-"""LLM settings from the environment (.env). The provider is chosen by config only.
+"""LLM settings from the environment (.env). The provider is chosen by ONE setting.
 
-LLM_PROVIDER=openai_compatible | ollama
-LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, LLM_TIMEOUT_SECONDS
+LLM_PROVIDER=openai_compatible | ollama   <- the only line to change when switching
+openai_compatible: LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
+ollama:            OLLAMA_BASE_URL (default http://localhost:11434/v1), OLLAMA_MODEL
+both:              LLM_TIMEOUT_SECONDS (default 60)
 
-Both providers use the same OpenAI-compatible client; Ollama serves /v1 locally.
+Each provider has its own variables, so both blocks can sit in .env at once and the
+Ollama setting never sends the remote key anywhere. Both providers use the same
+OpenAI-compatible client; Ollama serves /v1 locally.
 The key is never printed: LLMConfig hides it from repr and masked() shows '***'.
 """
 from __future__ import annotations
@@ -31,10 +35,17 @@ class LLMConfig:
     timeout: float = 60.0
     api_key: str = field(default="", repr=False)
 
+    @property
+    def secret(self) -> str:
+        """The value to redact from logs ('' for the Ollama placeholder, which is not secret)."""
+        return "" if self.provider == "ollama" else self.api_key
+
     def masked(self) -> dict:
+        u = urlparse(self.base_url)
+        host = (u.hostname or "") + (f":{u.port}" if u.port else "")   # never user:pass@
         return {
             "provider": self.provider,
-            "base_url_host": urlparse(self.base_url).netloc or self.base_url,
+            "base_url_host": host or "(unparsed)",
             "model": self.model,
             "timeout": self.timeout,
             "api_key": "***" if self.api_key else "(empty)",
@@ -57,21 +68,27 @@ def load_config(env: Mapping[str, str] | None = None, dotenv_path: Path | None =
     provider = _clean(env.get("LLM_PROVIDER")) or "openai_compatible"
     if provider not in PROVIDERS:
         raise ConfigError(f"LLM_PROVIDER must be one of {', '.join(PROVIDERS)}")
-    base_url = _clean(env.get("LLM_BASE_URL"))
-    api_key = _clean(env.get("LLM_API_KEY"))
-    model = _clean(env.get("LLM_MODEL"))
     if provider == "ollama":
-        base_url = base_url or OLLAMA_DEFAULT_URL
-        api_key = api_key or OLLAMA_PLACEHOLDER_KEY
+        url_var, model_var = "OLLAMA_BASE_URL", "OLLAMA_MODEL"
+        base_url = _clean(env.get(url_var)) or OLLAMA_DEFAULT_URL
+        model = _clean(env.get(model_var))
+        api_key = OLLAMA_PLACEHOLDER_KEY        # Ollama ignores it; the remote key is never used
     else:
+        url_var, model_var = "LLM_BASE_URL", "LLM_MODEL"
+        base_url = _clean(env.get(url_var))
+        model = _clean(env.get(model_var))
+        api_key = _clean(env.get("LLM_API_KEY"))
         if not base_url:
             raise ConfigError("LLM_BASE_URL is not set")
         if not api_key:
             raise ConfigError("LLM_API_KEY is not set")
     if not model:
-        raise ConfigError("LLM_MODEL is not set")
-    if urlparse(base_url).scheme not in ("http", "https"):
-        raise ConfigError("LLM_BASE_URL must start with http:// or https://")
+        raise ConfigError(f"{model_var} is not set")
+    u = urlparse(base_url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ConfigError(f"{url_var} must be an http:// or https:// URL")
+    if u.username or u.password:
+        raise ConfigError(f"{url_var} must not contain a username or password")
     raw_timeout = _clean(env.get("LLM_TIMEOUT_SECONDS")) or "60"
     try:
         timeout = float(raw_timeout)

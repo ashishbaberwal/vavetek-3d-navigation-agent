@@ -41,7 +41,7 @@ def main() -> int:
         return 1
     m = cfg.masked()
     print(f"provider={m['provider']} host={m['base_url_host']} model={m['model']} key={m['api_key']}")
-    logger = EventLogger(None, "check_llm", [cfg.api_key])
+    logger = EventLogger(None, "check_llm", [cfg.secret])
     client = OpenAICompatibleClient(cfg, logger)
     messages = [
         {"role": "system", "content": "You are a tool-calling test. Respond only by calling a tool."},

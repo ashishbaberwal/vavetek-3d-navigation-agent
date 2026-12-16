@@ -109,7 +109,7 @@ class OpenAICompatibleClient:
         self.cfg = cfg
         self.logger = logger
         self.sleep = sleep
-        logger.add_secret(cfg.api_key)
+        logger.add_secret(cfg.secret)
         if client is None:
             import openai
             client = openai.OpenAI(base_url=cfg.base_url, api_key=cfg.api_key,
