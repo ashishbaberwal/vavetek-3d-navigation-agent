@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import planner
-from .feasibility import prove_infeasible
+from .feasibility import prove_infeasible, start_goal_problems
 from .logs import EventLogger
 from .output import build_result
 from .ranking import select_distinct
@@ -223,12 +223,17 @@ class Toolbox:
             s.changes.append(shown)
             self.logger.event("decision", what="constraints_changed", changes=shown,
                               routes_kept=len(kept), routes_dropped=dropped)
-        return {
+        problems = start_goal_problems(s.constraints)
+        out = {
             "applied": {k: ([b.id for b in v] if k == "obstacles" else v) for k, v in applied.items()},
             "unchanged_requests": sorted(set(changes) - set(applied)),
             "current_constraints": self._summary(),
             "valid_routes_kept": len(s.candidates),
         }
+        if problems:
+            out["warning"] = ("start or goal breaks the constraints, so no route can exist: "
+                              + "; ".join(problems) + ". Call check_feasibility, then finalize.")
+        return out
 
     def generate_routes(self, strategy=None) -> dict:
         s = self.state

@@ -15,7 +15,6 @@ but it never claims infeasible for a scene that has a route.
 """
 from __future__ import annotations
 
-import math
 from collections import deque
 from dataclasses import dataclass
 from itertools import product
@@ -150,9 +149,14 @@ def _wall_proof(c: Constraints) -> Proof | None:
     )
 
 
+def start_goal_problems(c: Constraints) -> list[str]:
+    """Constraints broken by the start or goal point itself (empty when both are fine)."""
+    return _point_problems("start", c.start, c) + _point_problems("goal", c.goal, c)
+
+
 def prove_infeasible(c: Constraints) -> Proof | None:
     """A Proof when no valid route can exist; None means 'unknown'."""
-    problems = _point_problems("start", c.start, c) + _point_problems("goal", c.goal, c)
+    problems = start_goal_problems(c)
     if problems:
         return Proof("START_OR_GOAL_INVALID", "; ".join(problems) + ".")
     straight = dist(c.start, c.goal)

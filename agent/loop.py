@@ -41,7 +41,9 @@ Procedure:
 2. Call generate_routes. For preference "shortest" start with corner_graph; for "clearance"
    start with wide_clearance. If fewer than 3 distinct valid routes exist, call it again with a
    different strategy (corner_graph, dense_grid, wide_clearance). There are {MAX_ATTEMPTS} attempts.
-3. If no valid route has been found, call check_feasibility.
+3. If update_constraints returns a "warning", or generate_routes returns 0 distinct valid
+   routes, call check_feasibility next (before trying more strategies). If it proves
+   infeasibility, call finalize.
 4. Call finalize when 3 distinct routes exist, when infeasibility is proven, or when the
    budget is used. Finalize may refuse and tell you what to do next; follow its hint.
 Always respond with tool calls only. Never invent numbers."""
