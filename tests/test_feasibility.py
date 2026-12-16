@@ -1,0 +1,59 @@
+import pytest
+
+from agent.feasibility import prove_infeasible
+from agent.planner import STRATEGIES, generate
+from agent.scene import Box, load_scene
+
+from conftest import DATASETS
+
+
+@pytest.fixture(scope="module")
+def case_a():
+    return load_scene(DATASETS / "case_a.json")
+
+
+@pytest.fixture(scope="module")
+def case_b():
+    return load_scene(DATASETS / "case_b.json")
+
+
+def test_case_c_proof():
+    c = load_scene(DATASETS / "case_c.json")
+    p = prove_infeasible(c)
+    assert p and p.code == "WALL_SEPARATES_START_GOAL" and "wall" in p.reason
+    assert not generate("corner_graph", c).routes
+
+
+def test_feasible_scenes_have_no_proof(case_a, case_b):
+    assert prove_infeasible(case_a) is None
+    assert prove_infeasible(case_b) is None
+
+
+def test_gap_exactly_wide_enough_is_not_called_infeasible(case_b):
+    # Wall with a 1.0 m slot: with 0.5 m clearance only y = 2.5 passes. Not infeasible.
+    c = case_b.with_changes(obstacles=(
+        Box("lo", (4, 0, 0), (6, 2, 10)), Box("hi", (4, 3, 0), (6, 10, 10))))
+    assert prove_infeasible(c) is None
+    assert generate("corner_graph", c).routes
+
+
+def test_slot_slightly_too_narrow_is_infeasible(case_b):
+    c = case_b.with_changes(obstacles=(
+        Box("lo", (4, 0, 0), (6, 2, 10)), Box("hi", (4, 2.9, 0), (6, 10, 10))))
+    p = prove_infeasible(c)
+    assert p and p.code == "WALL_SEPARATES_START_GOAL"
+    assert "lo" in p.reason and "hi" in p.reason
+
+
+def test_start_goal_and_distance_proofs(case_a):
+    assert prove_infeasible(case_a.with_changes(start=(4.2, 5, 2))).code == "START_OR_GOAL_INVALID"
+    assert prove_infeasible(case_a.with_changes(max_altitude=1.5)).code == "START_OR_GOAL_INVALID"
+    assert prove_infeasible(case_a.with_changes(max_distance=7.9)).code == "DISTANCE_LIMIT"
+
+
+def test_distance_limit_too_tight_but_not_provable(case_a):
+    # Straight line is 8 m, but going around O1 needs ~10 m: no proof, so not_found later.
+    c = case_a.with_changes(max_distance=9.0)
+    assert prove_infeasible(c) is None
+    for s in STRATEGIES:
+        assert not generate(s, c).routes
