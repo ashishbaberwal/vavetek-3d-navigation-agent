@@ -7,12 +7,17 @@ The LLM only **chooses tools**: which constraints changed, which planning strate
 when to stop. Deterministic Python computes every waypoint, length, clearance, validation
 outcome, ranking, status and the explanation text. The LLM cannot pass any of those into the result.
 
+Why: numbers produced by an LLM cannot be verified and change from run to run. Keeping all
+geometry in tested code makes every reported number reproducible and validated. A model mistake
+can waste attempts or misread a request (visible in `constraints_applied`), but it cannot put an
+invalid route or an invented number into the result.
+
 ## Setup
 
 Python 3.10+ (tested on 3.10, 3.12 and 3.13).
 
 ```bash
-cd nav_agent                # the folder the ZIP unpacks to (or the git clone)
+cd nav_agent                # the ZIP's folder, or your clone directory
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -90,8 +95,9 @@ Its routes equal `result_A.json` because planning is deterministic; the two retr
 | `results/result_B_clearance.json` | `ok`, ranked by clearance | 16.971 / 3.000, 12.124 / 1.500, 11.673 / 0.593 | update_constraints(preference=clearance), generate_routes(wide_clearance), finalize |
 | `results/result_C.json` | `infeasible` / `WALL_SEPARATES_START_GOAL` | none | generate_routes x3, check_feasibility, finalize |
 
-Every pair of reported routes is distinct in both directions: the smallest one-way separation
-is 1.779 m (`result_B_clearance.json`, R2 to R1), measured samples to samples every 0.02 m. `logs/sample_run.jsonl` holds all five runs, including real `llm_retry` events
+Every pair of reported routes is distinct in both directions. Checked the way the rule states
+it (0.02 m samples against 0.02 m samples), the smallest one-way separation is 1.779 m
+(`result_B_clearance.json`, R2 to R1). `logs/sample_run.jsonl` holds all five runs, including real `llm_retry` events
 (transient connection errors that recovered), two `tool_retry` events and every validation outcome.
 
 "Case B" in a request resolves to `case_b.json` in the folder of `--scene`. Only its obstacles
@@ -124,6 +130,8 @@ constructing a real `openai.OpenAI` client fail. They cover:
 | Hostile inputs | deeply nested JSON, a 400-digit number, NaN, coordinates beyond 1e6 m, more than 200 obstacles and files over 5 MB give `MALFORMED_INPUT` |
 | Large scenes | a wall plus 60 random boxes finishes in under 60 s; the fast pre-filtered segment check equals the exact one, including at clearance 0 |
 | Distinctness | must hold in both directions: a route with an out-and-back spur is not distinct from the straight line |
+| Robustness | unwritable log path, `--out` clashing with inputs, session files with wrong field types or huge numbers, a UTF-8 BOM, an endpoint returning HTML: each handled without losing the result or overwriting inputs |
+| Explanations | ties between R1 and R2 are explained; constraint changes are listed; for `infeasible` the proof comes first |
 | Schema | every result produced in the tests validates against `schema/result.schema.json` |
 
 ## Architecture
@@ -142,7 +150,7 @@ flowchart TD
     TOOLS --> FEAS[check_feasibility]
     TOOLS --> FIN[finalize: status from code]
     GEN --> PLAN[planner.py: nodes, edges, Dijkstra, alternatives]
-    PLAN --> VAL[validator.py + geometry.py: exact segment checks]
+    PLAN --> VAL[validator.py + geometry.py: whole-segment checks]
     FEAS --> PROOF[feasibility.py: conservative cell-grid proof]
     FIN --> RANK[ranking.py: distinct selection, ranking]
     LOOP -->|LLM stalls or loops| GUARD[guard: code finishes the plan]
@@ -154,6 +162,7 @@ flowchart TD
 | Module | Job |
 | --- | --- |
 | `agent/scene.py` | Load and validate scenes; resolve "case B" to `case_b.json` |
+| `agent/state.py` | Per-request task state, attempt budget (12) and tool-retry limit (3) |
 | `agent/geometry.py` | Signed point-box distance; exact segment-box distance by ternary search (scalar and numpy) |
 | `agent/validator.py` | Whole-route validation: structure, bounds, altitude, clearance per segment, length |
 | `agent/planner.py` | Strategies `corner_graph`, `dense_grid`, `wide_clearance` |
@@ -180,15 +189,16 @@ flowchart TD
 **Segment validation.** The signed distance from a point to a box is
 `|max(q, 0)| + min(max(q), 0)` with `q = max(lo - p, p - hi)` per axis. It equals the
 Euclidean distance outside the box and is negative inside. It is convex, so along a straight
-segment it is a convex function of the position, and ternary search finds its exact minimum
-(100 iterations shrink the interval to about 1e-18 of the segment length) instead of sampling.
+segment it is a convex function of the position, and ternary search finds its minimum exactly up
+to floating-point precision (100 iterations shrink the interval to about 1e-18 of the segment
+length; the planner's vectorised variant uses 64, about 5e-12) instead of sampling.
 A segment is valid when that minimum is `>= clearance - 1e-6`. The allowed space (bounds capped
 at `max_altitude`) is a box, so bounds and altitude only need checks at the waypoints.
 
 **Route generation.** Per axis, collect the start and goal values, the allowed-space limits,
 every obstacle face pushed out by the clearance and by `clearance/sqrt(2)` (nodes on the rounded
 zone around box edges), plus midpoints. Their Cartesian product, minus points too close to an
-obstacle, gives the nodes. Two nodes are joined when the exact segment check passes (all pairs
+obstacle, gives the nodes. Two nodes are joined when the segment check passes (all pairs
 for up to 400 nodes, otherwise 32 nearest neighbours). Dijkstra gives the shortest path; greedy
 shortcutting removes zig-zags. More routes come from re-running Dijkstra with edges near earlier
 routes made more expensive. `wide_clearance` binary-searches the largest clearance at which a path
@@ -232,6 +242,9 @@ cannot reach the goal, no route exists. Case C's wall is proven this way.
 | Reply without a tool call | Reminder; after 3 consecutive unusable turns the guard finishes the plan in code |
 | 20 turns without finalize | Guard finishes the plan |
 | Exception inside a tool | Same call retried at most 3 times, then `TOOL_FAILURE` |
+| Endpoint answers 200 but not with a chat completion (HTML page, wrong path) | `LLM_FAILURE` "not a chat completion (check LLM_BASE_URL)", not hidden by the guard |
+| Log file cannot be written | Warning on stderr; the run continues and the result is still written |
+| `--out` equals `--scene`, `--session` or `--log` | Refused before running (exit 2), so inputs are never overwritten |
 | Our own result fails the schema | `error` / `OTHER` with the schema messages |
 
 ## Logs
@@ -254,6 +267,10 @@ failed checks, length and clearance), `proof`, `decision`, `guard`, `run_end`.
 - In a session, constraints persist; attempts reset per request; routes from earlier requests are
   revalidated against the new constraints and stay in the candidate pool ("the greatest clearance
   among the feasible routes" refers to them).
+- If a session is reused with a different `--scene`, the new scene's obstacles, bounds, start and
+  goal are used, and the earlier changes to preference, altitude cap, distance limit and clearance
+  are kept (logged as `session` / `new_scene`). Obstacles added by request belong to the old scene
+  and are not carried over.
 - With no obstacles the clearance is unbounded; it is reported as 1000.0 and the explanation says so.
 - Requests can change preference, altitude cap, distance limit, clearance, the obstacle case, and
   add or remove individual obstacles. They cannot change start, goal or bounds.
