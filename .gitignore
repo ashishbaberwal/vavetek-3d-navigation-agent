@@ -1,0 +1,20 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.zip
+# session files
+session*.json
+*.session.json
+# assignment documents and local tooling (not part of the submission)
+*.pdf
+*.docx
+Vavetek_Assignment/
+.claude/
+.kiro/
+.DS_Store
+# run logs other than the committed sample
+logs/*
+!logs/.gitkeep
+!logs/sample_run.jsonl

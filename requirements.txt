@@ -1,0 +1,5 @@
+openai>=1.40
+python-dotenv>=1.0
+jsonschema>=4.20
+numpy>=1.26
+pytest>=8.0
