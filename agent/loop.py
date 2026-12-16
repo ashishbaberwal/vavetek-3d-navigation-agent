@@ -35,6 +35,8 @@ Procedure:
    - "max distance / length 20 m" -> max_distance=20
    - "keep 1 m from obstacles" -> clearance=1
    - "use case B obstacles" -> obstacle_case="B"
+   - "a new obstacle appeared at (2,4,0)-(3,6,3)" -> add_obstacles=[{{"id": "N1", "min": [2,4,0], "max": [3,6,3]}}]
+   - "obstacle O2 is gone" -> remove_obstacles=["O2"]
    Do not repeat values that are already current. If nothing changes, skip this step.
 2. Call generate_routes. For preference "shortest" start with corner_graph; for "clearance"
    start with wide_clearance. If fewer than 3 distinct valid routes exist, call it again with a
@@ -113,7 +115,8 @@ def run_agent(state: TaskState, llm: LLMClient, logger: EventLogger,
                                  "content": json.dumps({"error": "already finalized"})})
                 continue
             out = tb.dispatch(tc.name, tc.arguments)
-            messages.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(out.payload)})
+            messages.append({"role": "tool", "tool_call_id": tc.id,
+                             "content": logger.redact(json.dumps(out.payload))})
             if out.fatal:
                 return tool_failure(state, logger, out.payload["error"])
             if not out.llm_mistake:

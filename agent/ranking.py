@@ -1,9 +1,10 @@
 """Route metrics, distinctness and ranking (exact rules from the assignment).
 
 Distinct: some point of one route is at least 1.5 m from every point of the other,
-checked in both directions on points sampled every 0.02 m. We measure from each
-sample to the *exact* polyline of the other route, which is never larger than the
-distance to its samples, so our test is at least as strict as the rule.
+checked in both directions on points sampled every 0.02 m. We take the strict reading:
+it must hold in BOTH directions (A has a point far from B, and B has a point far from A).
+We measure from each sample to the *exact* polyline of the other route, which is never
+larger than the distance to its samples, so our test is at least as strict as the rule.
 
 Ranking: shortest = ascending length; clearance = descending min clearance.
 Primary values within 0.001 m tie; then the other metric; then fewer waypoints;
@@ -72,7 +73,13 @@ def separation(a: Route, b: Route) -> float:
 
 
 def is_distinct(a: Route, b: Route, threshold: float = DISTINCT_RULE) -> bool:
-    return separation(a, b) >= threshold or separation(b, a) >= threshold
+    """True when each route has a point at least `threshold` from the other route."""
+    return separation(a, b) >= threshold and separation(b, a) >= threshold
+
+
+def is_duplicate(a: Route, b: Route, tol: float) -> bool:
+    """Same route for practical purposes: every point of each is within tol of the other."""
+    return separation(a, b) < tol and separation(b, a) < tol
 
 
 def select_distinct(routes: Sequence[Route], preference: str, n: int = 3,

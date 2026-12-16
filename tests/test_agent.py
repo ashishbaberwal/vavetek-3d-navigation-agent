@@ -276,3 +276,66 @@ def test_simulate_tool_failures_flag(tmp_path):
     r = json.loads(out.read_text())
     ev = [json.loads(l) for l in log.read_text().splitlines()]
     assert code == 0 and r["status"] == "ok" and len(kinds(ev, "tool_retry")) == 2
+
+
+def test_new_obstacle_appears_and_is_removed(tmp_path):
+    sess = tmp_path / "s.json"
+    go(tmp_path, "case_a.json", "Find three routes.", A_SCRIPT(), sess, "a.json")
+    new = {"id": "N1", "min": [1.5, 6.0, 0], "max": [2.5, 10, 9]}
+    _, r, ev, _ = go(tmp_path, "case_a.json", "A new obstacle appeared at (1.5,6,0)-(2.5,10,9).",
+                     [reply(call("update_constraints", add_obstacles=[new])),
+                      reply(call("generate_routes", strategy="corner_graph")),
+                      reply(call("finalize"))], sess, "b.json")
+    assert r["constraints_applied"]["obstacle_ids"] == ["O1", "N1"]
+    assert r["constraints_applied"]["max_distance"] == 30 and r["scene_id"] == "A"
+    c = load_scene(DATASETS / "case_a.json").with_changes(
+        obstacles=load_scene(DATASETS / "case_a.json").obstacles + (
+            __import__("agent.scene", fromlist=["Box"]).Box("N1", (1.5, 6.0, 0), (2.5, 10, 9)),))
+    assert r["routes"] and all(validate_route(x["waypoints"], c).valid for x in r["routes"])
+    dropped = [e for e in ev if e["event"] == "decision" and e.get("what") == "constraints_changed"]
+    assert dropped and dropped[0]["routes_dropped"] >= 1      # old +y route now hits N1
+    _, r2, _, _ = go(tmp_path, "case_a.json", "N1 is gone.",
+                     [reply(call("update_constraints", remove_obstacles=["N1"])),
+                      reply(call("finalize"))], sess, "c.json")
+    assert r2["constraints_applied"]["obstacle_ids"] == ["O1"] and r2["status"] == "ok"
+
+
+def test_bad_obstacle_changes_are_fed_back(tmp_path):
+    script = [reply(call("update_constraints", add_obstacles=[{"id": "O1", "min": [0, 0, 0], "max": [1, 1, 1]}])),
+              reply(call("update_constraints", remove_obstacles=["nope"])),
+              reply(call("generate_routes", strategy="corner_graph")),    # a valid call resets the guard
+              reply(call("update_constraints", add_obstacles=[{"id": "Z", "min": [3, 0, 0], "max": [1, 1, 1]}])),
+              reply(call("finalize"))]
+    _, r, ev, stubs = go(tmp_path, "case_a.json", "Find three routes.", script)
+    msgs = [m["content"] for m in stubs[0].calls[-1] if m["role"] == "tool"]
+    assert "already exist" in msgs[0] and "no obstacle" in msgs[1] and "greater than" in msgs[3]
+    assert r["status"] == "ok" and r["constraints_applied"]["obstacle_ids"] == ["O1"] and "guard" not in r
+
+
+def test_unknown_tool_argument_is_fed_back(tmp_path):
+    script = [reply(call("generate_routes", strategy="corner_graph", speed="fast")),
+              reply(call("generate_routes", strategy="corner_graph")),
+              reply(call("finalize"))]
+    _, r, ev, stubs = go(tmp_path, "case_a.json", "Find three routes.", script)
+    assert "unknown argument" in stubs[0].calls[1][-1]["content"] and r["attempts"] == 1
+
+
+def test_many_obstacles_stay_fast(tmp_path):
+    import random, time
+    rng = random.Random(7)
+    d = json.loads((DATASETS / "case_c.json").read_text())       # the wall, plus 60 random boxes
+    for i in range(60):
+        x, y, z = rng.uniform(0, 9), rng.uniform(0, 9), rng.uniform(0, 8)
+        d["obstacles"].append({"id": f"R{i}", "min": [x, y, z], "max": [x + 0.5, y + 0.3, z + 0.4]})
+    d["obstacles"] = [o for o in d["obstacles"] if o["id"] == "wall" or
+                      not (o["min"][0] < 1.6 and abs(o["min"][1] - 5) < 1.2) and
+                      not (o["max"][0] > 8.4 and abs(o["min"][1] - 5) < 1.2)]
+    p = tmp_path / "many.json"
+    p.write_text(json.dumps(d))
+    t = time.time()
+    _, r, _, _ = go(tmp_path, p, "Find the shortest route.",
+                    [reply(call("generate_routes", strategy="dense_grid")),
+                     reply(call("generate_routes", strategy="wide_clearance")),
+                     reply(call("check_feasibility")), reply(call("finalize"))])
+    assert r["status"] in ("infeasible", "not_found") and not r["routes"]
+    assert time.time() - t < 60

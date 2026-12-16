@@ -19,7 +19,7 @@ from .feasibility import prove_infeasible
 from .logs import EventLogger
 from .output import build_result
 from .ranking import select_distinct
-from .scene import PREFERENCES, SceneError, load_obstacle_case
+from .scene import MAX_OBSTACLES, PREFERENCES, SceneError, load_obstacle_case, parse_obstacles
 from .state import MAX_ATTEMPTS, MAX_TOOL_RETRIES, TaskState
 from .validator import validate_route
 
@@ -38,6 +38,17 @@ TOOL_SCHEMAS: list[dict] = [
             "clearance": {"type": "number", "description": "Minimum obstacle clearance in metres (>= 0)."},
             "obstacle_case": {"type": "string",
                               "description": "Name of the case whose obstacles to use, e.g. 'B'."},
+            "add_obstacles": {
+                "type": "array",
+                "description": "New axis-aligned box obstacles that appeared, added to the current set.",
+                "items": {"type": "object", "additionalProperties": False,
+                          "required": ["id", "min", "max"],
+                          "properties": {
+                              "id": {"type": "string"},
+                              "min": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                              "max": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}}}},
+            "remove_obstacles": {"type": "array", "items": {"type": "string"},
+                                 "description": "Ids of obstacles that are no longer there."},
         }}}},
     {"type": "function", "function": {
         "name": "generate_routes",
@@ -58,6 +69,8 @@ TOOL_SCHEMAS: list[dict] = [
         "parameters": {"type": "object", "additionalProperties": False, "properties": {}}}},
 ]
 TOOL_NAMES = {t["function"]["name"] for t in TOOL_SCHEMAS}
+TOOL_ARGS = {t["function"]["name"]: set(t["function"]["parameters"]["properties"]) for t in TOOL_SCHEMAS}
+MAX_LOGGED_ARG_CHARS = 2000
 
 
 class ToolArgumentError(Exception):
@@ -100,8 +113,14 @@ class Toolbox:
             return self._mistake(name, raw_args, f"arguments are not valid JSON ({e.msg})")
         if not isinstance(args, dict):
             return self._mistake(name, raw_args, "arguments must be a JSON object")
+        unknown = sorted(set(args) - TOOL_ARGS[name])
+        if unknown:
+            return self._mistake(name, raw_args, f"unknown argument(s) for {name}: {unknown}; "
+                                                 f"allowed: {sorted(TOOL_ARGS[name])}")
         self.state.trace.append(name)
-        self.logger.event("tool_call", tool=name, args=args)
+        shown = json.dumps(args)
+        self.logger.event("tool_call", tool=name,
+                          args=args if len(shown) <= MAX_LOGGED_ARG_CHARS else shown[:MAX_LOGGED_ARG_CHARS] + "...")
         last_exc = None
         for attempt in range(MAX_TOOL_RETRIES + 1):
             try:
@@ -111,12 +130,6 @@ class Toolbox:
             except ToolArgumentError as e:
                 self.logger.event("tool_result", tool=name, ok=False, error=str(e))
                 return ToolOutcome(False, {"error": str(e)}, llm_mistake=True)
-            except TypeError as e:
-                if "argument" in str(e):   # unexpected keyword from the LLM
-                    msg = f"invalid arguments for {name}: {e}"
-                    self.logger.event("tool_result", tool=name, ok=False, error=msg)
-                    return ToolOutcome(False, {"error": msg}, llm_mistake=True)
-                last_exc = e
             except Exception as e:  # noqa: BLE001 - any tool crash is retried
                 last_exc = e
             else:
@@ -127,7 +140,8 @@ class Toolbox:
                 self.logger.event("tool_retry", tool=name, retry=attempt + 1,
                                   max_retries=MAX_TOOL_RETRIES,
                                   error=f"{type(last_exc).__name__}: {last_exc}")
-        msg = f"tool {name} failed after {MAX_TOOL_RETRIES} retries: {type(last_exc).__name__}: {last_exc}"
+        msg = self.logger.redact(
+            f"tool {name} failed after {MAX_TOOL_RETRIES} retries: {type(last_exc).__name__}: {last_exc}")
         self.logger.event("tool_result", tool=name, ok=False, fatal=True, error=msg)
         return ToolOutcome(False, {"error": msg}, fatal=True)
 
@@ -138,7 +152,8 @@ class Toolbox:
     # ---------------- tools ----------------
 
     def update_constraints(self, preference=None, max_altitude=None, max_distance=None,
-                           clearance=None, obstacle_case=None) -> dict:
+                           clearance=None, obstacle_case=None, add_obstacles=None,
+                           remove_obstacles=None) -> dict:
         s = self.state
         c = s.constraints
         changes: dict[str, Any] = {}
@@ -171,6 +186,26 @@ class Toolbox:
                 raise ToolArgumentError(e.message) from None
             changes["scene_id"] = sid
             changes["obstacles"] = obs
+        if remove_obstacles is not None:
+            if not isinstance(remove_obstacles, list) or not all(isinstance(x, str) for x in remove_obstacles):
+                raise ToolArgumentError("remove_obstacles must be a list of obstacle ids")
+            current = changes.get("obstacles", c.obstacles)
+            missing = sorted(set(remove_obstacles) - {b.id for b in current})
+            if missing:
+                raise ToolArgumentError(f"no obstacle with id(s) {missing}; current: {[b.id for b in current]}")
+            changes["obstacles"] = tuple(b for b in current if b.id not in set(remove_obstacles))
+        if add_obstacles is not None:
+            try:
+                new = parse_obstacles(add_obstacles, "add_obstacles")
+            except SceneError as e:
+                raise ToolArgumentError(e.message) from None
+            current = changes.get("obstacles", c.obstacles)
+            clash = sorted({b.id for b in new} & {b.id for b in current})
+            if clash:
+                raise ToolArgumentError(f"obstacle id(s) {clash} already exist; use new ids")
+            if len(current) + len(new) > MAX_OBSTACLES:
+                raise ToolArgumentError(f"at most {MAX_OBSTACLES} obstacles are supported")
+            changes["obstacles"] = tuple(current) + new
         applied = {k: v for k, v in changes.items() if getattr(c, k) != v}
         if applied:
             s.constraints = c.with_changes(**applied)

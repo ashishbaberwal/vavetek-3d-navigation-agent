@@ -45,10 +45,21 @@ def test_tie_breaks_on_waypoint_count_then_order():
 def test_distinctness_threshold():
     base = R(8, 1, [(0, 0, 0), (8, 0, 0)])
     near = R(8, 1, [(0, 0, 0), (4, 1.4, 0), (8, 0, 0)])
-    far = R(8, 1, [(0, 0, 0), (4, 1.7, 0), (8, 0, 0)])
+    far = R(8, 1, [(0, 0, 0), (4, 2.2, 0), (8, 0, 0)])
     assert not is_distinct(base, near)
-    assert is_distinct(base, far) and separation(far, base) == pytest.approx(1.7)
+    assert is_distinct(base, far) and separation(far, base) == pytest.approx(2.2)
     assert select_distinct([base, near, far], "shortest") == [base, far]
+
+
+def test_distinct_must_hold_in_both_directions():
+    base = R(8, 1, [(0, 0, 0), (8, 0, 0)])
+    detour = R(8, 1, [(0, 0, 0), (4, 1.7, 0), (8, 0, 0)])
+    assert separation(detour, base) == pytest.approx(1.7)           # detour -> base: far enough
+    assert separation(base, detour) == pytest.approx(6.8 / (16 + 1.7 ** 2) ** 0.5)  # 1.565 back
+    assert is_distinct(base, detour, 1.5) and not is_distinct(base, detour, 1.6)
+    spur = R(9, 1, [(0, 0, 0), (4, 0, 0), (4, 2, 0), (4, 0, 0), (8, 0, 0)])  # out-and-back spur
+    assert separation(spur, base) == pytest.approx(2.0) and separation(base, spur) < 1e-9
+    assert not is_distinct(base, spur)                               # one direction is not enough
 
 
 # ---------------- planner ----------------
