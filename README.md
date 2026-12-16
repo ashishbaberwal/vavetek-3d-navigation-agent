@@ -75,6 +75,22 @@ python run.py --scene datasets/case_c.json \
   --request "Find the shortest route from start to goal." --out results/result_C.json
 ```
 
+To see tool retries in a real run, `--simulate-tool-failures N` makes the first N executions of
+`generate_routes` raise (demo only; `results/demo_tool_retry.json` was produced with N = 2).
+
+### Results (real model: `deepseek-v4.1-flash-1017` via Token Harbor)
+
+| File | Status | Routes (length m / min clearance m) | LLM tool calls |
+| --- | --- | --- | --- |
+| `results/result_A.json` | `ok` | 9.988 / 0.500, 9.988 / 0.500, 11.483 / 0.500 | generate_routes, finalize |
+| `results/result_B.json` | `ok` | 9.988 / 0.500 (gap at y = 2.5), 9.988 / 0.500, 11.673 / 0.593 | update_constraints(obstacle_case=B, max_altitude=4), generate_routes, finalize |
+| `results/result_B_clearance.json` | `ok`, ranked by clearance | 16.971 / 3.000, 12.124 / 1.500, 11.673 / 0.593 | update_constraints(preference=clearance), generate_routes(wide_clearance), finalize |
+| `results/result_C.json` | `infeasible` / `WALL_SEPARATES_START_GOAL` | none | generate_routes x3, check_feasibility, finalize |
+
+The minimum pairwise separation between reported routes is 1.997 m (grader-style, samples to
+samples). `logs/sample_run.jsonl` holds all five runs, including real `llm_retry` events
+(transient connection errors that recovered), two `tool_retry` events and every validation outcome.
+
 "Case B" in a request resolves to `case_b.json` in the folder of `--scene`. Only its obstacles
 (and scene id) are taken; every other constraint from the session is kept.
 
@@ -245,7 +261,9 @@ failed checks, length and clearance), `proof`, `decision`, `guard`, `run_end`.
   between the straight-line length and the shortest detour) report `not_found`.
 - The node count grows with the product of the axis values. Large scenes switch to a
   32-nearest-neighbour graph and node caps, which can miss narrow passages.
-- Distinct routes may share a corridor at different heights (for example the case B gap at z = 2
-  and z = 0); they satisfy the distinctness rule but are not separate corridors.
+- Distinct routes may share a corridor at different heights or offsets; they satisfy the
+  1.5 m distinctness rule but are not always separate corridors. Some routes touch the floor
+  (z = 0), which is allowed because bounds are inclusive and the floor is not an obstacle.
+- The 3 m clearance in case B is the most any route can have: the start itself is 3 m from O1.
 - The LLM can mis-read a request (for example miss a constraint). The code cannot detect that;
   the applied constraints are always listed in `constraints_applied` and in the log.
