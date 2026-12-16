@@ -179,7 +179,7 @@
   ],
   "attempts": 1,
   "max_attempts": 12,
-  "explanation": "R1 is the route with the greatest minimum clearance of 3 distinct valid route(s) (chosen from 10 validated candidate(s)): 16.971 m long, minimum clearance 3.000 m. R2: 12.124 m, clearance 1.500 m. R3: 11.673 m, clearance 0.593 m. 1 candidate(s) were rejected by validation (obstacle_clearance x1).",
+  "explanation": "R1 is the route with the greatest minimum clearance of 3 distinct valid route(s) (chosen from 10 validated candidate(s)): 16.971 m long, minimum clearance 3.000 m. R2: 12.124 m, clearance 1.500 m. R3: 11.673 m, clearance 0.593 m. Constraints changed by this request: preference=clearance. 1 candidate(s) were rejected by validation (obstacle_clearance x1).",
   "attempts_by_strategy": {
     "wide_clearance": 1
   },

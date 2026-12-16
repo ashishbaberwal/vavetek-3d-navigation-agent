@@ -93,7 +93,7 @@ Its routes equal `result_A.json` because planning is deterministic; the two retr
 | `results/result_A.json` | `ok` | 9.988 / 0.500, 9.988 / 0.500, 11.483 / 0.500 | generate_routes, finalize |
 | `results/result_B.json` | `ok` | 9.988 / 0.500 (gap at y = 2.5), 9.988 / 0.500, 11.673 / 0.593 | update_constraints(obstacle_case=B, max_altitude=4), generate_routes, finalize |
 | `results/result_B_clearance.json` | `ok`, ranked by clearance | 16.971 / 3.000, 12.124 / 1.500, 11.673 / 0.593 | update_constraints(preference=clearance), generate_routes(wide_clearance), finalize |
-| `results/result_C.json` | `infeasible` / `WALL_SEPARATES_START_GOAL` | none | generate_routes x3, check_feasibility, finalize |
+| `results/result_C.json` | `infeasible` / `WALL_SEPARATES_START_GOAL` | none | generate_routes (0 routes), check_feasibility, finalize |
 
 Every pair of reported routes is distinct in both directions. Checked the way the rule states
 it (0.02 m samples against 0.02 m samples), the smallest one-way separation is 1.779 m

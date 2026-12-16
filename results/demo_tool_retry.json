@@ -173,7 +173,7 @@
   ],
   "attempts": 1,
   "max_attempts": 12,
-  "explanation": "R1 is the shortest of 3 distinct valid route(s) (chosen from 5 validated candidate(s)): 9.988 m long, minimum clearance 0.500 m. R2: 9.988 m, clearance 0.500 m. R3: 11.483 m, clearance 0.500 m. 1 candidate(s) were rejected by validation (obstacle_clearance x1).",
+  "explanation": "R1 is the shortest of 3 distinct valid route(s) (chosen from 5 validated candidate(s)): 9.988 m long, minimum clearance 0.500 m. R2: 9.988 m, clearance 0.500 m. R3: 11.483 m, clearance 0.500 m. R1 and R2 tie on length, clearance and waypoint count; R1 ranks first by waypoint order (the fixed final tie-break). 1 candidate(s) were rejected by validation (obstacle_clearance x1).",
   "attempts_by_strategy": {
     "corner_graph": 1
   },
