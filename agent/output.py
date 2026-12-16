@@ -65,9 +65,51 @@ def _rejected_json(rejected: Sequence[Rejected]) -> list[dict]:
     return out
 
 
+def _tie_note(routes: Sequence[Route], preference: str) -> str | None:
+    """Why R1 beats R2 when the primary metric ties (within 0.001 m)."""
+    if len(routes) < 2:
+        return None
+    from .ranking import TIE
+    a, b = routes[0], routes[1]
+
+    def same(x: float, y: float) -> bool:
+        return x == y or (math.isfinite(x) and math.isfinite(y) and abs(x - y) <= TIE)
+
+    primary, secondary = ((a.length, b.length), (a.min_clearance, b.min_clearance)) \
+        if preference == "shortest" else ((a.min_clearance, b.min_clearance), (a.length, b.length))
+    if not same(*primary):
+        return None
+    p_name, s_name = ("length", "clearance") if preference == "shortest" else ("clearance", "length")
+    if not same(*secondary):
+        better = "more clearance" if preference == "shortest" else "shorter length"
+        return f"R1 and R2 tie on {p_name} (within {TIE} m); R1 ranks first by {better}."
+    if len(a.waypoints) != len(b.waypoints):
+        return (f"R1 and R2 tie on {p_name} and {s_name} (within {TIE} m); "
+                f"R1 ranks first by fewer waypoints ({len(a.waypoints)} vs {len(b.waypoints)}).")
+    return (f"R1 and R2 tie on {p_name}, {s_name} and waypoint count; "
+            f"R1 ranks first by waypoint order (the fixed final tie-break).")
+
+
+def _changes_note(changes: Sequence[dict]) -> str | None:
+    merged: dict = {}
+    for ch in changes:
+        merged.update(ch)
+    if not merged:
+        return None
+    def fmt(k, v):
+        if k == "obstacles":
+            return "obstacles=" + ",".join(v) if v else "obstacles=none"
+        return f"{k}={v:g}" if isinstance(v, float) else f"{k}={v}"
+    shown = [fmt(k, v) for k, v in merged.items() if k != "scene_id"]
+    return "Constraints changed by this request: " + ", ".join(shown) + "."
+
+
 def explanation_for(status: str, routes: Sequence[Route], preference: str,
-                    shortfall: dict | None, rejected_json: list[dict], n_candidates: int) -> str:
+                    shortfall: dict | None, rejected_json: list[dict], n_candidates: int,
+                    changes: Sequence[dict] = ()) -> str:
     parts = []
+    if shortfall and not routes:          # infeasible / not_found: lead with the reason
+        parts.append(shortfall["reason"])
     if routes:
         what = "shortest" if preference == "shortest" else "route with the greatest minimum clearance"
         r1 = routes[0]
@@ -76,6 +118,12 @@ def explanation_for(status: str, routes: Sequence[Route], preference: str,
                      f"minimum clearance {_clr_text(r1.min_clearance)}.")
         for i, r in enumerate(routes[1:], 2):
             parts.append(f"R{i}: {r.length:.3f} m, clearance {_clr_text(r.min_clearance)}.")
+        tie = _tie_note(routes, preference)
+        if tie:
+            parts.append(tie)
+    note = _changes_note(changes)
+    if note:
+        parts.append(note)
     if rejected_json:
         counts: dict[str, int] = {}
         for rj in rejected_json:
@@ -83,7 +131,7 @@ def explanation_for(status: str, routes: Sequence[Route], preference: str,
                 counts[k] = counts.get(k, 0) + 1
         detail = ", ".join(f"{k} x{v}" for k, v in counts.items())
         parts.append(f"{len(rejected_json)} candidate(s) were rejected by validation ({detail}).")
-    if shortfall:
+    if shortfall and routes:              # partial: the shortfall follows the routes
         parts.append(shortfall["reason"])
     if status == "ok" and not parts:
         parts.append("3 distinct valid routes found.")
@@ -107,7 +155,7 @@ def build_result(state: TaskState, status: str, routes: Sequence[Route],
         "attempts": state.attempts,
         "max_attempts": MAX_ATTEMPTS,
         "explanation": explanation_for(status, routes, c.preference, shortfall, rej,
-                                       len(state.candidates)),
+                                       len(state.candidates), state.changes),
         "attempts_by_strategy": dict(state.calls_per_strategy),
         "trace": list(state.trace),
     }
@@ -178,7 +226,29 @@ def load_session(path: Path) -> dict | None:
         raise SceneError(f"session file: {e.message}") from None
     if not isinstance(data, dict) or data.get("version") != SESSION_VERSION or "constraints" not in data:
         raise SceneError(f"session file {path.name} has an unknown format")
+    for key, typ, word in (("history", list, "list"), ("routes", list, "list"),
+                           ("overrides", dict, "object"), ("base_scene", str, "string")):
+        if key in data and not isinstance(data[key], typ):
+            raise SceneError(f"session file {path.name}: '{key}' must be a {word}")
     return data
+
+
+OVERRIDABLE = ("preference", "max_altitude", "max_distance", "clearance")
+
+
+def carry_overrides(data: dict, scene: Constraints) -> tuple[Constraints, dict]:
+    """Apply the user's earlier scalar changes (preference, altitude, distance, clearance)
+    to a different scene. Obstacles, bounds, start and goal come from the new scene."""
+    from .scene import parse_scene
+    ov = {k: v for k, v in (data.get("overrides") or {}).items() if k in OVERRIDABLE}
+    if not ov:
+        return scene, {}
+    try:
+        parse_scene({**scene.to_dict(), "id": scene.scene_id, **ov})   # same checks as a scene file
+    except SceneError as e:
+        raise SceneError(f"session overrides are invalid: {e.message}") from None
+    changes = {k: (v if k == "preference" else float(v)) for k, v in ov.items()}
+    return scene.with_changes(**changes), changes
 
 
 def constraints_from_session(data: dict) -> Constraints:
@@ -200,12 +270,15 @@ def constraints_from_session(data: dict) -> Constraints:
 
 def session_routes(data: dict, c: Constraints) -> tuple[list[Route], list[Rejected]]:
     """Revalidate routes kept from earlier requests against the current constraints."""
+    from .scene import _point
     valid, rejected = [], []
     routes = data.get("routes", [])
     for wps in (routes if isinstance(routes, list) else [])[:40]:
-        try:
-            pts = [tuple(float(v) for v in p) for p in wps]
-        except (TypeError, ValueError):
+        if not isinstance(wps, list) or not 2 <= len(wps) <= 30:
+            continue
+        try:   # same number checks as scene files: finite, within limits, no bools or strings
+            pts = [_point(p, "session route") for p in wps]
+        except SceneError:
             continue
         rep = validate_route(pts, c)
         if rep.valid:
@@ -217,21 +290,29 @@ def session_routes(data: dict, c: Constraints) -> tuple[list[Route], list[Reject
 
 def save_session(path: Path, base_scene: Path, state: TaskState, result: dict, out: Path) -> None:
     path = Path(path)
-    old = load_session(path) if path.exists() else None
-    history = (old or {}).get("history", []) if old and old.get("base_scene") == str(base_scene) else []
-    history.append({"request": state.request, "status": result["status"], "out": str(out)})
+    try:
+        old = load_session(path) if path.exists() else None
+    except SceneError:
+        old = None
+    history = list((old or {}).get("history", []))
+    overrides = dict((old or {}).get("overrides", {}))
+    for change in state.changes:                       # remember the user's scalar changes
+        overrides.update({k: v for k, v in change.items() if k in OVERRIDABLE})
+    history.append({"request": state.request, "status": result["status"], "out": str(out),
+                    "scene": str(base_scene)})
     data = {
         "version": SESSION_VERSION,
         "base_scene": str(base_scene),
         "constraints": state.constraints.to_dict(),
+        "overrides": overrides,
         "routes": [[list(p) for p in r.waypoints] for r in state.candidates[:40]],
-        "history": history,
+        "history": history[-50:],
     }
     write_json_atomic(path, data)
 
 
 __all__ = [
     "build_result", "build_error_result", "check_schema", "write_json_atomic",
-    "load_session", "constraints_from_session", "session_routes", "save_session",
+    "load_session", "constraints_from_session", "session_routes", "save_session", "carry_overrides",
     "parse_obstacles",
 ]

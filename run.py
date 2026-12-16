@@ -20,7 +20,7 @@ from agent.llm import LLMClient, OpenAICompatibleClient
 from agent.logs import EventLogger
 from agent.loop import run_agent
 from agent.output import (
-    build_error_result, check_schema, constraints_from_session, load_session,
+    build_error_result, carry_overrides, check_schema, constraints_from_session, load_session,
     save_session, session_routes, write_json_atomic,
 )
 from agent.scene import SceneError, load_scene
@@ -61,6 +61,11 @@ def simulated_failures(n: int):
 def main(argv: list[str] | None = None, llm_factory: LLMFactory | None = None,
          config: LLMConfig | None = None, toolbox_hook=None) -> int:
     args = parse_args(argv)
+    out = args.out.resolve()
+    for other, flag in ((args.scene, "--scene"), (args.session, "--session"), (args.log, "--log")):
+        if other is not None and other.resolve() == out:
+            print(f"error: --out must not be the same file as {flag}", file=sys.stderr)
+            return 2
     run_id = uuid.uuid4().hex[:8]
     log_path = args.log or ROOT / "logs" / f"run-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{run_id}.jsonl"
     logger = EventLogger(log_path, run_id)
@@ -113,8 +118,11 @@ def _run(args, logger: EventLogger, llm_factory: LLMFactory, config, toolbox_hoo
                              previous_requests=len(sess.get("history", [])),
                              constraints=constraints.to_dict(), routes_revalidated=len(carried))
             elif sess:
-                logger.event("session", action="restarted", reason="session was for another scene",
-                             file=str(args.session))
+                constraints, carried_changes = carry_overrides(sess, base)
+                logger.event("session", action="new_scene", file=str(args.session),
+                             reason="--scene differs from the session's scene: obstacles, bounds, start "
+                                    "and goal come from the new scene; earlier changes are kept",
+                             carried_changes=carried_changes)
             else:
                 logger.event("session", action="new", file=str(args.session))
         except SceneError as e:

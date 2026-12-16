@@ -85,11 +85,23 @@ def _retry_after(exc: Exception) -> float | None:
 
 
 def parse_response(resp) -> LLMReply:
-    """Turn an OpenAI chat completion into LLMReply, tolerating provider quirks."""
-    choices = getattr(resp, "choices", None) or []
+    """Turn an OpenAI chat completion into LLMReply, tolerating provider quirks.
+
+    A body that is not a chat completion at all (HTML page, JSON list, no `choices`
+    field, null message) means the endpoint is wrong: raise instead of treating it as
+    an empty reply, so a misconfiguration is reported as LLM_FAILURE and not hidden by
+    the guard. An empty `choices` list is kept as a no-tool-call reply (content filters)."""
+    if isinstance(resp, (str, bytes, list, dict)) or not hasattr(resp, "choices"):
+        raise LLMError("unexpected response from the endpoint: not a chat completion "
+                       "(check LLM_BASE_URL, it usually ends in /v1)", retryable=False)
+    choices = resp.choices
+    if choices is None:
+        raise LLMError("unexpected response from the endpoint: 'choices' is null", retryable=False)
     if not choices:
         return LLMReply(None, [])
-    msg = choices[0].message
+    msg = getattr(choices[0], "message", None)
+    if msg is None:
+        raise LLMError("unexpected response from the endpoint: the reply has no message", retryable=False)
     calls = []
     for tc in getattr(msg, "tool_calls", None) or []:
         fn = getattr(tc, "function", None)
@@ -99,7 +111,7 @@ def parse_response(resp) -> LLMReply:
         if isinstance(args, (dict, list)):          # some servers send parsed JSON
             args = json.dumps(args)
         calls.append(ToolCall(getattr(tc, "id", None) or f"call_{uuid.uuid4().hex[:8]}",
-                              fn.name or "", args if isinstance(args, str) else ""))
+                              (fn.name or "").strip(), args if isinstance(args, str) else ""))
     return LLMReply(getattr(msg, "content", None), calls)
 
 
@@ -137,7 +149,12 @@ class OpenAICompatibleClient:
                 why = "after 3 retries" if retryable else "not retried"
                 raise LLMError(f"LLM call failed ({label}{f', HTTP {status}' if status else ''}, {why})",
                                retryable, status) from None
-            reply = parse_response(resp)
+            try:
+                reply = parse_response(resp)
+            except LLMError as e:
+                self.logger.event("llm_error", model=self.cfg.model, attempt=attempt + 1,
+                                  error="bad_response", detail=e.message)
+                raise
             self.logger.event("llm_call", model=self.cfg.model, attempt=attempt + 1,
                               latency_s=round(time.monotonic() - t0, 3),
                               tool_calls=[t.name for t in reply.tool_calls],

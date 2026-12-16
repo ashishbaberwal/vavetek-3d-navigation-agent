@@ -175,7 +175,7 @@ def read_json(path: Path) -> Any:
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
             raise SceneError(f"{path.name} is larger than {MAX_FILE_BYTES // 1_000_000} MB")
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")   # tolerate a BOM from Windows editors
     except FileNotFoundError:
         raise SceneError(f"file not found: {path.name}") from None
     except UnicodeDecodeError:

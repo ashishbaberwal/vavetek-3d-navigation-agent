@@ -9,7 +9,7 @@ from agent.config import load_config
 from agent.llm import LLMError, LLMReply, StubLLM, ToolCall, call, reply
 from agent.output import check_schema
 from agent.validator import validate_route
-from agent.scene import load_scene
+from agent.scene import Box, load_scene
 
 from conftest import DATASETS, SCHEMA
 
@@ -288,9 +288,8 @@ def test_new_obstacle_appears_and_is_removed(tmp_path):
                       reply(call("finalize"))], sess, "b.json")
     assert r["constraints_applied"]["obstacle_ids"] == ["O1", "N1"]
     assert r["constraints_applied"]["max_distance"] == 30 and r["scene_id"] == "A"
-    c = load_scene(DATASETS / "case_a.json").with_changes(
-        obstacles=load_scene(DATASETS / "case_a.json").obstacles + (
-            __import__("agent.scene", fromlist=["Box"]).Box("N1", (1.5, 6.0, 0), (2.5, 10, 9)),))
+    a = load_scene(DATASETS / "case_a.json")
+    c = a.with_changes(obstacles=a.obstacles + (Box("N1", (1.5, 6.0, 0), (2.5, 10, 9)),))
     assert r["routes"] and all(validate_route(x["waypoints"], c).valid for x in r["routes"])
     dropped = [e for e in ev if e["event"] == "decision" and e.get("what") == "constraints_changed"]
     assert dropped and dropped[0]["routes_dropped"] >= 1      # old +y route now hits N1
@@ -332,10 +331,113 @@ def test_many_obstacles_stay_fast(tmp_path):
                       not (o["max"][0] > 8.4 and abs(o["min"][1] - 5) < 1.2)]
     p = tmp_path / "many.json"
     p.write_text(json.dumps(d))
-    t = time.time()
+    t = time.perf_counter()
     _, r, _, _ = go(tmp_path, p, "Find the shortest route.",
                     [reply(call("generate_routes", strategy="dense_grid")),
                      reply(call("generate_routes", strategy="wide_clearance")),
                      reply(call("check_feasibility")), reply(call("finalize"))])
     assert r["status"] in ("infeasible", "not_found") and not r["routes"]
-    assert time.time() - t < 60
+    assert time.perf_counter() - t < 60       # ~2.5 s here; generous bound for slow machines
+
+
+# ---------------- review round 2: edge cases ----------------
+
+def test_unwritable_log_still_writes_result(tmp_path):
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    out = tmp_path / "o.json"
+    for log in (ro, ro / "sub" / "l.jsonl"):           # a directory, and a path we cannot create
+        ro.chmod(0o555)
+        try:
+            code = run.main(["--scene", str(DATASETS / "case_a.json"), "--request", "Find three routes.",
+                             "--out", str(out), "--log", str(log)],
+                            llm_factory=lambda cfg, logger: StubLLM(A_SCRIPT(), logger))
+        finally:
+            ro.chmod(0o755)
+        assert code == 0 and json.loads(out.read_text())["status"] == "ok"
+
+
+def test_out_must_not_overwrite_inputs(tmp_path):
+    scene = tmp_path / "s.json"
+    scene.write_text((DATASETS / "case_a.json").read_text())
+    before = scene.read_text()
+    assert run.main(["--scene", str(scene), "--request", "x", "--out", str(scene)]) == 2
+    assert run.main(["--scene", str(scene), "--request", "x", "--out", str(tmp_path / "x.json"),
+                     "--session", str(tmp_path / "x.json")]) == 2
+    assert scene.read_text() == before
+
+
+@pytest.mark.parametrize("patch, needle", [
+    ({"history": "oops"}, "history"),
+    ({"routes": {"a": 1}}, "routes"),
+    ({"overrides": [1]}, "overrides"),
+])
+def test_session_with_wrong_types_is_malformed(tmp_path, patch, needle):
+    sess = tmp_path / "s.json"
+    go(tmp_path, "case_a.json", "Find three routes.", A_SCRIPT(), sess, "a.json")
+    d = json.loads(sess.read_text())
+    d.update(patch)
+    sess.write_text(json.dumps(d))
+    code, r, _, stubs = go(tmp_path, "case_a.json", "again", [], sess, "b.json")
+    assert code == 0 and r["error"]["code"] == "MALFORMED_INPUT" and needle in r["error"]["message"]
+    assert not stubs                                # rejected before the LLM is even created
+
+
+def test_session_routes_with_huge_numbers_are_dropped(tmp_path):
+    sess = tmp_path / "s.json"
+    go(tmp_path, "case_a.json", "Find three routes.", A_SCRIPT(), sess, "a.json")
+    d = json.loads(sess.read_text())
+    d["routes"] = [[[1, 5, 2], [1e200, 5, 2]], [[1, 5, 2], [True, 5, 2], [9, 5, 2]], "junk"] + d["routes"]
+    sess.write_text(json.dumps(d))
+    _, r, _, _ = go(tmp_path, "case_a.json", "again", [reply(call("finalize"))], sess, "b.json")
+    assert r["status"] == "ok"
+
+
+def test_scene_with_utf8_bom(tmp_path):
+    p = tmp_path / "bom.json"
+    p.write_bytes(b"\xef\xbb\xbf" + (DATASETS / "case_a.json").read_bytes())
+    _, r, _, _ = go(tmp_path, p, "Find three routes.", A_SCRIPT())
+    assert r["status"] == "ok"
+
+
+def test_session_keeps_changes_when_scene_changes(tmp_path):
+    sess = tmp_path / "s.json"
+    go(tmp_path, "case_a.json", "Keep 1 m clearance.",
+       [reply(call("update_constraints", clearance=1)), reply(call("generate_routes", strategy="corner_graph")),
+        reply(call("finalize"))], sess, "a.json")
+    _, r, ev, _ = go(tmp_path, "case_b.json", "Plan again.", A_SCRIPT(), sess, "b.json")
+    assert r["scene_id"] == "B" and r["constraints_applied"]["clearance"] == 1.0
+    assert r["constraints_applied"]["obstacle_ids"] == ["O1", "O2"]
+    assert kinds(ev, "session")[0]["action"] == "new_scene"
+
+
+def test_start_goal_warning_and_proof_first(tmp_path):
+    _, r, ev, stubs = go(tmp_path, "case_a.json", "Limit altitude to 1 m.",
+                         [reply(call("update_constraints", max_altitude=1)),
+                          reply(call("check_feasibility")), reply(call("finalize"))])
+    assert "warning" in stubs[0].calls[1][-1]["content"]
+    assert r["status"] == "infeasible" and r["attempts"] == 0
+    assert r["shortfall"]["code"] == "START_OR_GOAL_INVALID"
+    assert r["explanation"].startswith(r["shortfall"]["reason"])
+    assert "max_altitude=1" in r["explanation"]
+
+
+def test_explanation_explains_ties(tmp_path):
+    _, r, _, _ = go(tmp_path, "case_a.json", "Find three routes.", A_SCRIPT())
+    a, b = r["routes"][0], r["routes"][1]
+    assert a["length_m"] == b["length_m"] and "tie" in r["explanation"]
+
+
+def test_endpoint_returning_non_chat_body_is_llm_failure():
+    from types import SimpleNamespace
+    from agent.config import load_config
+    from agent.llm import OpenAICompatibleClient
+    from agent.logs import EventLogger
+    cfg = load_config({"LLM_PROVIDER": "openai_compatible", "LLM_BASE_URL": "https://x.invalid/v1",
+                       "LLM_API_KEY": FAKE_KEY, "LLM_MODEL": "m"})
+    for body in ("<html>login</html>", [1, 2], SimpleNamespace(choices=None),
+                 SimpleNamespace(choices=[SimpleNamespace(message=None)])):
+        fake = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **k: body)))
+        client = OpenAICompatibleClient(cfg, EventLogger(None, "t"), sleep=lambda s: None, client=fake)
+        with pytest.raises(LLMError, match="unexpected response"):
+            client.chat([], [])
