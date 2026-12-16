@@ -1,0 +1,79 @@
+{
+  "schema_version": "1.0",
+  "scene_id": "C",
+  "request": "Find the shortest route from start to goal.",
+  "status": "infeasible",
+  "preference": "shortest",
+  "constraints_applied": {
+    "start": [
+      1.0,
+      5.0,
+      2.0
+    ],
+    "goal": [
+      9.0,
+      5.0,
+      2.0
+    ],
+    "max_altitude": 9.0,
+    "max_distance": 30.0,
+    "clearance": 0.5,
+    "obstacle_ids": [
+      "wall"
+    ],
+    "bounds": {
+      "min": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        10.0,
+        10.0,
+        10.0
+      ]
+    }
+  },
+  "routes": [],
+  "recommended_route_id": null,
+  "rejected_routes": [
+    {
+      "id": "X1",
+      "waypoints": [
+        [
+          1.0,
+          5.0,
+          2.0
+        ],
+        [
+          9.0,
+          5.0,
+          2.0
+        ]
+      ],
+      "failed_checks": [
+        "obstacle_clearance"
+      ]
+    }
+  ],
+  "attempts": 3,
+  "max_attempts": 12,
+  "explanation": "1 candidate(s) were rejected by validation (obstacle_clearance x1). Obstacle(s) wall inflated by the 0.5 m clearance cut the whole allowed space (0, 0, 0)-(10, 10, 9) between start (1, 5, 2) and goal (9, 5, 2) (wall (4, 0, 0)-(6, 10, 10)). On a 22x20x18 cell grid where a cell is blocked only if every point of it is closer than the clearance to one box, no chain of free cells connects start to goal, so no valid route exists.",
+  "attempts_by_strategy": {
+    "corner_graph": 1,
+    "dense_grid": 1,
+    "wide_clearance": 1
+  },
+  "trace": [
+    "generate_routes",
+    "generate_routes",
+    "generate_routes",
+    "check_feasibility",
+    "finalize"
+  ],
+  "shortfall": {
+    "kind": "proven",
+    "code": "WALL_SEPARATES_START_GOAL",
+    "reason": "Obstacle(s) wall inflated by the 0.5 m clearance cut the whole allowed space (0, 0, 0)-(10, 10, 9) between start (1, 5, 2) and goal (9, 5, 2) (wall (4, 0, 0)-(6, 10, 10)). On a 22x20x18 cell grid where a cell is blocked only if every point of it is closer than the clearance to one box, no chain of free cells connects start to goal, so no valid route exists."
+  }
+}
