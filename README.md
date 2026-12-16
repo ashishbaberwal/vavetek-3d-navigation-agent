@@ -9,9 +9,10 @@ outcome, ranking, status and the explanation text. The LLM cannot pass any of th
 
 ## Setup
 
-Python 3.10+.
+Python 3.10+ (tested on 3.10, 3.12 and 3.13).
 
 ```bash
+cd nav_agent                # the folder the ZIP unpacks to (or the git clone)
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -25,26 +26,24 @@ It prints the provider, host and model, never the key.
 
 ## Choosing the LLM provider
 
-Only `.env` changes; there is no provider-specific code. Both options use the same
-`openai` client, because Ollama also serves an OpenAI-compatible `/v1` API.
-
-**OpenAI-compatible endpoint** (Token Harbor, OpenAI, OpenRouter, vLLM, ...):
+One setting switches the provider: `LLM_PROVIDER`. Each provider has its own variables,
+so both blocks can stay in `.env` and the remote key is never sent to Ollama. There is no
+provider-specific code: both use the same `openai` client, because Ollama also serves an
+OpenAI-compatible `/v1` API.
 
 ```
-LLM_PROVIDER=openai_compatible
+LLM_PROVIDER=openai_compatible     # change only this line: openai_compatible or ollama
+
+# OpenAI-compatible endpoint (Token Harbor, OpenAI, OpenRouter, vLLM, ...)
 LLM_BASE_URL=https://tokenharbor.ai/v1
 LLM_API_KEY=<your key>
 LLM_MODEL=<a model that supports tool calling>
+
+# Local Ollama (no key; OLLAMA_BASE_URL defaults to http://localhost:11434/v1)
+OLLAMA_BASE_URL=http://localhost:11434/v1
+OLLAMA_MODEL=qwen2.5:7b            # any pulled model with tool support
+
 LLM_TIMEOUT_SECONDS=60
-```
-
-**Local Ollama** (no real key; `LLM_BASE_URL` defaults to `http://localhost:11434/v1`):
-
-```
-LLM_PROVIDER=ollama
-LLM_BASE_URL=http://localhost:11434/v1
-LLM_API_KEY=
-LLM_MODEL=qwen2.5:7b        # any pulled model with tool support
 ```
 
 The model must support OpenAI-style tool calling; run `python scripts/check_llm.py` after
@@ -75,8 +74,12 @@ python run.py --scene datasets/case_c.json \
   --request "Find the shortest route from start to goal." --out results/result_C.json
 ```
 
+Running these commands overwrites the committed files in `results/`.
+
 To see tool retries in a real run, `--simulate-tool-failures N` makes the first N executions of
-`generate_routes` raise (demo only; `results/demo_tool_retry.json` was produced with N = 2).
+`generate_routes` raise (demo only). `results/demo_tool_retry.json` was produced with N = 2.
+Its routes equal `result_A.json` because planning is deterministic; the two retries are the
+`tool_retry` events of that run in `logs/sample_run.jsonl`.
 
 ### Results (real model: `deepseek-v4.1-flash-1017` via Token Harbor)
 
@@ -87,12 +90,13 @@ To see tool retries in a real run, `--simulate-tool-failures N` makes the first 
 | `results/result_B_clearance.json` | `ok`, ranked by clearance | 16.971 / 3.000, 12.124 / 1.500, 11.673 / 0.593 | update_constraints(preference=clearance), generate_routes(wide_clearance), finalize |
 | `results/result_C.json` | `infeasible` / `WALL_SEPARATES_START_GOAL` | none | generate_routes x3, check_feasibility, finalize |
 
-The minimum pairwise separation between reported routes is 1.997 m (grader-style, samples to
-samples). `logs/sample_run.jsonl` holds all five runs, including real `llm_retry` events
+Every pair of reported routes is distinct in both directions: the smallest one-way separation
+is 1.779 m (`result_B_clearance.json`, R2 to R1), measured samples to samples every 0.02 m. `logs/sample_run.jsonl` holds all five runs, including real `llm_retry` events
 (transient connection errors that recovered), two `tool_retry` events and every validation outcome.
 
 "Case B" in a request resolves to `case_b.json` in the folder of `--scene`. Only its obstacles
-(and scene id) are taken; every other constraint from the session is kept.
+(and scene id) are taken; every other constraint from the session is kept. A request can also
+add a single new obstacle ("a box appeared at (2,4,0)-(3,6,3)") or remove one by id.
 
 ## Test
 
@@ -115,6 +119,11 @@ constructing a real `openai.OpenAI` client fail. They cover:
 | LLM failure | timeouts/429/5xx retried 3 times with 1 s, 2 s, 4 s backoff; 401/403/404/400 not retried; persistent failure gives `LLM_FAILURE` |
 | LLM mistakes | text-only replies, unknown tool names and bad JSON are fed back; 3 in a row hand control to the guard |
 | Secrets | a fake key never appears in the log, result or session files |
+| Provider switch | with both blocks of `.env.example` present, changing only `LLM_PROVIDER` switches endpoint and model, and the remote key is never used for Ollama |
+| Obstacle changes | a new obstacle added by request is planned around (old routes that now hit it are dropped); removing it by id restores the scene; bad ids are fed back |
+| Hostile inputs | deeply nested JSON, a 400-digit number, NaN, coordinates beyond 1e6 m, more than 200 obstacles and files over 5 MB give `MALFORMED_INPUT` |
+| Large scenes | a wall plus 60 random boxes finishes in under 60 s; the fast pre-filtered segment check equals the exact one, including at clearance 0 |
+| Distinctness | must hold in both directions: a route with an out-and-back spur is not distinct from the straight line |
 | Schema | every result produced in the tests validates against `schema/result.schema.json` |
 
 ## Architecture
@@ -161,7 +170,7 @@ flowchart TD
 
 | Tool | Arguments | What code does |
 | --- | --- | --- |
-| `update_constraints` | `preference`, `max_altitude`, `max_distance`, `clearance`, `obstacle_case` (all optional) | Validates and merges the changes; revalidates routes already found |
+| `update_constraints` | `preference`, `max_altitude`, `max_distance`, `clearance`, `obstacle_case`, `add_obstacles`, `remove_obstacles` (all optional) | Validates and merges the changes; revalidates routes already found |
 | `generate_routes` | `strategy`: `corner_graph`, `dense_grid` or `wide_clearance` | Generates, validates and stores routes; counts one attempt |
 | `check_feasibility` | none | Returns a proof of infeasibility or "unknown" |
 | `finalize` | none | Selects distinct routes, ranks them, derives the status |
@@ -186,10 +195,10 @@ routes made more expensive. `wide_clearance` binary-searches the largest clearan
 still exists, then plans at that clearance and lower levels. Every path is rounded and validated
 against the real constraints before it can become a route.
 
-**Distinctness.** A route is sampled every 0.02 m. It is distinct from another if some sample is
-at least 1.6 m (rule: 1.5 m) from the other route's exact polyline, in either direction. The
-distance to the exact polyline is never larger than to its samples, so this is at least as strict
-as the rule.
+**Distinctness.** A route is sampled every 0.02 m. Two routes are distinct when each has a
+sample at least 1.6 m (rule: 1.5 m) from the other route's exact polyline: the check must pass in
+**both** directions, the strict reading of the rule. The distance to the exact polyline is never
+larger than to its samples, so this is at least as strict as the rule.
 
 **Ranking.** `shortest`: length ascending; `clearance`: minimum clearance descending. Values
 within 0.001 m tie; then the other metric, then fewer waypoints, then waypoint order.
@@ -218,8 +227,8 @@ cannot reach the goal, no route exists. Case C's wall is proven this way.
 | Malformed scene or session | `error` / `MALFORMED_INPUT`, LLM never called, exit 0 |
 | Missing LLM setting | `error` / `LLM_FAILURE` naming the variable |
 | Timeout, connection error, 408/409/429, 5xx | Retried at most 3 times (1 s, 2 s, 4 s + jitter, `Retry-After` up to 10 s), then `LLM_FAILURE` |
-| 400, 401, 402, 403, 404 | Not retried: `LLM_FAILURE` |
-| Unknown tool, bad JSON, invalid argument | Error message back to the LLM; state unchanged |
+| 400, 401, 402, 403, 404, 422 | Not retried: `LLM_FAILURE` |
+| Unknown tool, unknown argument name, bad JSON, invalid value | Error message back to the LLM; state unchanged |
 | Reply without a tool call | Reminder; after 3 consecutive unusable turns the guard finishes the plan in code |
 | 20 turns without finalize | Guard finishes the plan |
 | Exception inside a tool | Same call retried at most 3 times, then `TOOL_FAILURE` |
@@ -246,8 +255,10 @@ failed checks, length and clearance), `proof`, `decision`, `guard`, `run_end`.
   revalidated against the new constraints and stay in the candidate pool ("the greatest clearance
   among the feasible routes" refers to them).
 - With no obstacles the clearance is unbounded; it is reported as 1000.0 and the explanation says so.
-- Requests can change preference, altitude cap, distance limit, clearance and obstacle case. They
-  cannot change start, goal or bounds, or add individual obstacles.
+- Requests can change preference, altitude cap, distance limit, clearance, the obstacle case, and
+  add or remove individual obstacles. They cannot change start, goal or bounds.
+- Input limits keep runs bounded: scene and session files up to 5 MB, at most 200 obstacles,
+  coordinates within +/-1e6 m. Larger inputs give `error` / `MALFORMED_INPUT`.
 - `partial` always uses `budget_exhausted`: we never claim to have proven that more distinct
   routes cannot exist.
 
@@ -259,8 +270,12 @@ failed checks, length and clearance), `proof`, `decision`, `guard`, `run_end`.
 - Greedy distinct selection can miss a distinct triple that exists.
 - The infeasibility proof is conservative: some impossible scenes (for example a distance limit
   between the straight-line length and the shortest detour) report `not_found`.
-- The node count grows with the product of the axis values. Large scenes switch to a
-  32-nearest-neighbour graph and node caps, which can miss narrow passages.
+- The node count grows with the product of the axis values. Each graph is capped at 6,000 lattice
+  points: with many obstacles, midpoints are dropped first, then edge-corner values, then face
+  values are thinned. Large graphs use 32 nearest neighbours per node. Both can miss narrow
+  passages in crowded scenes, which then report `not_found` or `partial`.
+- The proof grid is capped at 64 cells per axis, so in large scenes thin separating walls may not
+  be proven (reported as `not_found`).
 - Distinct routes may share a corridor at different heights or offsets; they satisfy the
   1.5 m distinctness rule but are not always separate corridors. Some routes touch the floor
   (z = 0), which is allowed because bounds are inclusive and the floor is not an obstacle.
