@@ -42,7 +42,20 @@ def parse_args(argv):
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--session", type=Path)
     p.add_argument("--log", type=Path, help="JSON-lines log file (default: logs/run-<time>-<id>.jsonl)")
+    p.add_argument("--simulate-tool-failures", type=int, default=0, metavar="N",
+                   help="demo only: make the first N generate_routes executions raise, to show tool retries")
     return p.parse_args(argv)
+
+
+def simulated_failures(n: int):
+    """Fault hook for demos: the first n executions of generate_routes raise."""
+    count = {"left": n}
+
+    def hook(name: str, attempt: int) -> None:
+        if name == "generate_routes" and count["left"] > 0:
+            count["left"] -= 1
+            raise RuntimeError("simulated tool failure (--simulate-tool-failures)")
+    return hook
 
 
 def main(argv: list[str] | None = None, llm_factory: LLMFactory | None = None,
@@ -55,6 +68,9 @@ def main(argv: list[str] | None = None, llm_factory: LLMFactory | None = None,
                  session=str(args.session) if args.session else None)
     state: TaskState | None = None
     scene_id = args.scene.stem
+    if toolbox_hook is None and args.simulate_tool_failures > 0:
+        toolbox_hook = simulated_failures(args.simulate_tool_failures)
+        logger.event("config", simulate_tool_failures=args.simulate_tool_failures)
     try:
         result = _run(args, logger, llm_factory or default_llm_factory, config, toolbox_hook)
     except Exception as e:  # noqa: BLE001 - last line of defence: still write a result

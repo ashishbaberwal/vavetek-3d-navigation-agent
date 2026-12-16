@@ -266,3 +266,13 @@ def test_key_never_written(tmp_path):
     go(tmp_path, "case_a.json", "again", script, sess, "o2.json", config=cfg)
     for f in tmp_path.iterdir():
         assert FAKE_KEY not in f.read_text(), f.name
+
+
+def test_simulate_tool_failures_flag(tmp_path):
+    out, log = tmp_path / "o.json", tmp_path / "l.jsonl"
+    code = run.main(["--scene", str(DATASETS / "case_a.json"), "--request", "Find three routes.",
+                     "--out", str(out), "--log", str(log), "--simulate-tool-failures", "2"],
+                    llm_factory=lambda cfg, logger: StubLLM(A_SCRIPT(), logger))
+    r = json.loads(out.read_text())
+    ev = [json.loads(l) for l in log.read_text().splitlines()]
+    assert code == 0 and r["status"] == "ok" and len(kinds(ev, "tool_retry")) == 2
