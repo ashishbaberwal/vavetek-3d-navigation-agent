@@ -212,30 +212,54 @@ def connected(g: Graph, src: int = 0, dst: int = 1) -> bool:
     return False
 
 
-def smooth(points: np.ndarray, c: Constraints, c_node: float) -> np.ndarray:
-    """Greedy shortcut: from each kept point jump to the farthest point it can see."""
+def smooth(points: np.ndarray, c: Constraints, c_node: float,
+           max_dev: float | None = None) -> np.ndarray:
+    """Greedy shortcut: from each kept point jump to the farthest point it can see.
+    With max_dev, a shortcut is taken only if every skipped point stays within max_dev
+    of the new segment, so the route keeps its shape (used to keep alternatives apart)."""
     out = [0]
     i = 0
     n = len(points)
     while i < n - 1:
         js = np.arange(n - 1, i, -1)
         ok = segments_ok(np.repeat(points[i:i + 1], len(js), 0), points[js], c, c_node)
+        if max_dev is not None:
+            for t, j in enumerate(js):
+                if ok[t] and j > i + 1:
+                    d = points_to_polyline_distance(points[i + 1:j], [points[i], points[j]])
+                    ok[t] = bool(d.max() <= max_dev)
         j = int(js[np.argmax(ok)]) if ok.any() else i + 1
         out.append(j)
         i = j
     return points[out]
 
 
+def smooth_keep_distinct(raw: np.ndarray, c: Constraints, c_node: float,
+                         others: Sequence[Route]) -> np.ndarray:
+    """Full smoothing, unless it collapses the path onto a route we already have."""
+    def distinct_from_all(pts):
+        r = Route([tuple(p) for p in pts], 0.0, 0.0)
+        return all(is_distinct(r, o, DISTINCT_TARGET) for o in others)
+
+    full = smooth(raw, c, c_node)
+    if not others or distinct_from_all(full) or not distinct_from_all(raw):
+        return full
+    for dev in (1.0, 0.5, 0.25):
+        pts = smooth(raw, c, c_node, max_dev=dev)
+        if distinct_from_all(pts):
+            return pts
+    return raw
+
+
 def _penalised(g: Graph, routes: Sequence[Route], lam: float) -> np.ndarray:
     w = g.w.copy()
     if not routes or len(w) == 0:
         return w
-    a, b = g.nodes[g.ei], g.nodes[g.ej]
-    probes = [a, b, (a + b) / 2]
+    # Probe the edge midpoint only: every edge that touches start or goal has an endpoint
+    # on every route, so probing endpoints would penalise all alternatives equally.
+    mid = (g.nodes[g.ei] + g.nodes[g.ej]) / 2
     for r in routes:
-        near = np.zeros(len(w), dtype=bool)
-        for P in probes:
-            near |= points_to_polyline_distance(P, r.waypoints) < DISTINCT_TARGET
+        near = points_to_polyline_distance(mid, r.waypoints) < DISTINCT_TARGET
         w = np.where(near, w * (1.0 + lam), w)
     return w
 
@@ -273,7 +297,7 @@ def _alternatives(res, g: Graph, c, c_node, pool, lam, note) -> None:
         if path is None:
             res.info.setdefault("no_path", True)
             return
-        pts = smooth(g.nodes[path], c, c_node)
+        pts = smooth_keep_distinct(g.nodes[path], c, c_node, pool)
         wps = _as_waypoints(pts, c)
         r = _accept(res, wps, c, pool, f"{note} alt{k}")
         probe = r or Route(wps, 0.0, 0.0)
