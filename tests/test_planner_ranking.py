@@ -2,7 +2,7 @@ import pytest
 
 from agent.planner import STRATEGIES, generate
 from agent.ranking import Route, compare, is_distinct, rank, select_distinct, separation
-from agent.scene import Box, load_obstacle_case, load_scene
+from agent.scene import load_obstacle_case, load_scene
 from agent.validator import validate_route
 
 from conftest import DATASETS

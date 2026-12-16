@@ -1,10 +1,11 @@
-"""Route metrics, distinctness and ranking (exact rules from the assignment).
+"""Route metrics, distinctness and ranking (rules from the assignment).
 
-Distinct: some point of one route is at least 1.5 m from every point of the other,
+Distinct (rule): some point of one route is at least 1.5 m from every point of the other,
 checked in both directions on points sampled every 0.02 m. We take the strict reading:
 it must hold in BOTH directions (A has a point far from B, and B has a point far from A).
-We measure from each sample to the *exact* polyline of the other route, which is never
-larger than the distance to its samples, so our test is at least as strict as the rule.
+We measure from each 0.02 m sample to the *exact* polyline of the other route, which is
+never larger than the distance to its samples, so our test is at least as strict as the
+rule. Selection uses 1.6 m (DISTINCT_TARGET) instead of 1.5 m, for margin.
 
 Ranking: shortest = ascending length; clearance = descending min clearance.
 Primary values within 0.001 m tie; then the other metric; then fewer waypoints;

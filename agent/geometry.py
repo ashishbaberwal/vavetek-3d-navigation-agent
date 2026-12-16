@@ -69,7 +69,8 @@ def points_signed_distance(P: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.
 
 def segments_min_distance(A: np.ndarray, B: np.ndarray, lo: np.ndarray, hi: np.ndarray,
                           iters: int = TERNARY_ITERS_FAST) -> np.ndarray:
-    """Vectorised ternary search. A, B: (n, 3). Returns (n,) min over all boxes."""
+    """Vectorised ternary search. A, B: (n, 3). Returns (n,) min over all boxes.
+    Dense (n, m) version; the planner uses segments_clear, which is tested equal to it."""
     n = A.shape[0]
     if lo.shape[0] == 0:
         return np.full(n, np.inf)

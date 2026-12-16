@@ -4,10 +4,13 @@ Pipeline (shared by every strategy):
   1. Try the straight line start -> goal.
   2. Per axis, collect "interesting" coordinates: start/goal, the allowed-box limits,
      each obstacle face pushed out by the node clearance (and by clearance/sqrt(2),
-     which puts nodes on the rounded clearance zone around box edges), plus midpoints.
+     which puts nodes on the rounded clearance zone around box edges), plus midpoints
+     (dense_grid adds an even grid). The product is capped at MAX_LATTICE points: with
+     many obstacles, midpoints, grid and corner values are dropped first, then thinned.
   3. Candidate nodes = Cartesian product, minus nodes too close to an obstacle.
-  4. Edges = straight segments whose exact minimum distance is >= the node clearance
-     (all pairs for small graphs, 32 nearest neighbours for large ones).
+  4. Edges = straight segments whose minimum distance (ternary search on a convex
+     function) is >= the node clearance: all pairs for small graphs, otherwise each
+     node's 32 nearest neighbours, plus start/goal to every node.
   5. Dijkstra for the shortest path; greedy shortcut smoothing.
   6. Alternatives: penalise edges near routes already found and run again.
   7. Every path is validated against the real constraints before it becomes a Route.
