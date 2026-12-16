@@ -57,3 +57,11 @@ def test_distance_limit_too_tight_but_not_provable(case_a):
     assert prove_infeasible(c) is None
     for s in STRATEGIES:
         assert not generate(s, c).routes
+
+
+def test_zero_clearance_start_on_face_finds_routes(case_a):
+    # Start lies on O1's face; with clearance 0 flying along the face is valid.
+    c = case_a.with_changes(clearance=0.0, start=(4.0, 5.0, 2.0))
+    assert prove_infeasible(c) is None
+    res = generate("corner_graph", c)
+    assert res.routes and all(r.min_clearance >= -1e-6 for r in res.routes)

@@ -58,6 +58,24 @@ def test_malformed_scene(tmp_path, mutate, needle):
     assert needle in e.value.message
 
 
+def test_hostile_inputs_are_malformed_not_crashes(tmp_path):
+    d = json.loads((DATASETS / "case_a.json").read_text())
+    for bad, needle in [
+        ('{"x": ' + "[" * 100_000 + "]" * 100_000 + "}", "invalid JSON"),       # deep nesting
+        (json.dumps(d).replace('"max_distance": 30', '"max_distance": 1' + "0" * 400), "too large"),
+        (json.dumps({**d, "bounds": {"min": [0, 0, 0], "max": [1e9, 10, 10]}}), "within"),
+        (json.dumps({**d, "obstacles": [{"id": f"o{i}", "min": [0, 0, 0], "max": [1, 1, 1]}
+                                         for i in range(201)]}), "at most 200"),
+        (json.dumps(d).replace('"clearance": 0.5', '"clearance": NaN'), "finite"),
+    ]:
+        with pytest.raises(SceneError, match=needle):
+            load_scene(_write(tmp_path, bad))
+    big = tmp_path / "big.json"
+    big.write_bytes(b" " * 5_000_001)
+    with pytest.raises(SceneError, match="larger than"):
+        load_scene(big)
+
+
 def test_bad_json_and_missing_file(tmp_path):
     with pytest.raises(SceneError, match="invalid JSON"):
         load_scene(_write(tmp_path, "{not json"))
@@ -101,6 +119,18 @@ def test_vectorised_matches_scalar():
     fast = segments_min_distance(A, B, lo, hi)
     slow = [min(segment_box_distance(a, b, bx) for bx in boxes) for a, b in zip(A, B)]
     assert np.allclose(fast, slow, atol=1e-9)
+
+
+def test_prefiltered_check_matches_exact_including_zero_clearance():
+    from agent.geometry import segments_clear
+    rng = np.random.default_rng(3)
+    A = rng.uniform(0, 10, (2000, 3))
+    B = rng.uniform(0, 10, (2000, 3))
+    boxes = [O1, Box("O2", (4, 0, 0), (6, 2, 9)), Box("far", (50, 50, 50), (51, 51, 51))]
+    lo, hi = boxes_to_arrays(boxes)
+    exact = segments_min_distance(A, B, lo, hi)
+    for thr in (-1e-6, 0.0, 0.5, 1.5):
+        assert np.array_equal(segments_clear(A, B, lo, hi, thr), exact >= thr), thr
 
 
 def test_sampling_and_polyline_distance():

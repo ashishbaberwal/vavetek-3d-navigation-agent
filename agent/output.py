@@ -168,13 +168,14 @@ def write_json_atomic(path: Path, obj: dict) -> None:
 # ---------------- session ----------------
 
 def load_session(path: Path) -> dict | None:
+    from .scene import read_json
     path = Path(path)
     if not path.exists():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        raise SceneError(f"session file {path.name} is not valid JSON: {e}") from None
+        data = read_json(path)
+    except SceneError as e:
+        raise SceneError(f"session file: {e.message}") from None
     if not isinstance(data, dict) or data.get("version") != SESSION_VERSION or "constraints" not in data:
         raise SceneError(f"session file {path.name} has an unknown format")
     return data
@@ -200,7 +201,8 @@ def constraints_from_session(data: dict) -> Constraints:
 def session_routes(data: dict, c: Constraints) -> tuple[list[Route], list[Rejected]]:
     """Revalidate routes kept from earlier requests against the current constraints."""
     valid, rejected = [], []
-    for wps in data.get("routes", []):
+    routes = data.get("routes", [])
+    for wps in (routes if isinstance(routes, list) else [])[:40]:
         try:
             pts = [tuple(float(v) for v in p) for p in wps]
         except (TypeError, ValueError):

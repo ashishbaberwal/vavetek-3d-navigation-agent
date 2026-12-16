@@ -16,6 +16,9 @@ from typing import Any
 Vec3 = tuple[float, float, float]
 EPS = 1e-6
 PREFERENCES = ("shortest", "clearance")
+MAX_FILE_BYTES = 5_000_000      # scene/session files larger than this are rejected
+MAX_OBSTACLES = 200             # keeps planning time and memory bounded
+MAX_COORD = 1e6                 # |coordinate| limit in metres
 REQUIRED_KEYS = (
     "id", "bounds", "start", "goal", "max_altitude",
     "max_distance", "clearance", "obstacles", "preference",
@@ -76,9 +79,15 @@ def _number(value: Any, field: str) -> float:
     # bool is a subclass of int in Python; reject it explicitly.
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise SceneError(f"'{field}' must be a number, got {type(value).__name__}")
-    if not math.isfinite(value):
+    try:
+        v = float(value)
+    except OverflowError:
+        raise SceneError(f"'{field}' is too large") from None
+    if not math.isfinite(v):
         raise SceneError(f"'{field}' must be finite")
-    return float(value)
+    if abs(v) > MAX_COORD:
+        raise SceneError(f"'{field}' must be within +/-{MAX_COORD:g} m")
+    return v
 
 
 def _point(value: Any, field: str) -> Vec3:
@@ -105,6 +114,8 @@ def _min_max(obj: Any, field: str) -> tuple[Vec3, Vec3]:
 def parse_obstacles(raw: Any, field: str = "obstacles") -> tuple[Box, ...]:
     if not isinstance(raw, list):
         raise SceneError(f"'{field}' must be a list")
+    if len(raw) > MAX_OBSTACLES:
+        raise SceneError(f"'{field}' has {len(raw)} obstacles; at most {MAX_OBSTACLES} are supported")
     boxes: list[Box] = []
     seen: set[str] = set()
     for i, ob in enumerate(raw):
@@ -160,16 +171,23 @@ def parse_scene(data: Any) -> Constraints:
 
 
 def read_json(path: Path) -> Any:
+    path = Path(path)
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise SceneError(f"{path.name} is larger than {MAX_FILE_BYTES // 1_000_000} MB")
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        raise SceneError(f"file not found: {path}") from None
+        raise SceneError(f"file not found: {path.name}") from None
+    except UnicodeDecodeError:
+        raise SceneError(f"{path.name} is not UTF-8 text") from None
     except OSError as e:
-        raise SceneError(f"cannot read {path}: {e.strerror}") from None
+        raise SceneError(f"cannot read {path.name}: {e.strerror}") from None
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
-        raise SceneError(f"invalid JSON in {Path(path).name}: {e.msg} (line {e.lineno})") from None
+        raise SceneError(f"invalid JSON in {path.name}: {e.msg} (line {e.lineno})") from None
+    except (RecursionError, ValueError) as e:   # deeply nested JSON, huge integer literals
+        raise SceneError(f"invalid JSON in {path.name}: {type(e).__name__}") from None
 
 
 def load_scene(path: Path) -> Constraints:

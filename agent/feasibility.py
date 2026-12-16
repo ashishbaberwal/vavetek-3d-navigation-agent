@@ -55,26 +55,26 @@ def _point_problems(name: str, p, c: Constraints) -> list[str]:
 
 
 def _axis_edges(lo: float, hi: float, extra: list[float]) -> np.ndarray:
+    """Cell boundaries for one axis: the breakpoints, with long intervals split so cells
+    are at most MAX_CELL long, never more than MAX_CELLS_PER_AXIS cells in total.
+    Any rectilinear grid keeps the proof sound; finer grids just prove more."""
     vals = sorted({round(v, 9) for v in [lo, hi, *extra] if lo <= v <= hi})
     if len(vals) == 1:
         return np.array(vals * 2, dtype=float)          # degenerate (flat) axis
+    if len(vals) - 1 > MAX_CELLS_PER_AXIS:               # too many breakpoints: keep an even subset
+        idx = np.linspace(0, len(vals) - 1, MAX_CELLS_PER_AXIS + 1).round().astype(int)
+        vals = [vals[i] for i in sorted(set(idx.tolist()))]
+    budget = MAX_CELLS_PER_AXIS - (len(vals) - 1)        # extra splits we can still afford
+    gaps = np.diff(vals)
+    # Always split at least in two (when the budget allows): an interval whose ends sit
+    # exactly on two different boxes' clearance limits would otherwise never be blocked.
+    wanted = np.maximum(2, np.ceil(gaps / MAX_CELL - 1e-9)).astype(int) - 1
+    if wanted.sum() > budget:
+        wanted = np.floor(wanted * (budget / wanted.sum())).astype(int)
     edges = [vals[0]]
-    for a, b in zip(vals[:-1], vals[1:]):
-        # Always split at least in two: an interval whose ends sit exactly on two
-        # different boxes' clearance limits would otherwise never be blocked by one box.
-        k = max(2, math.ceil((b - a) / MAX_CELL - 1e-9))
-        edges += list(np.linspace(a, b, k + 1)[1:])
-    edges = np.array(edges)
-    while len(edges) - 1 > MAX_CELLS_PER_AXIS:          # keep cost bounded: drop every other split
-        keep = set(np.round(vals, 9))
-        nxt = [edges[0]]
-        for i, e in enumerate(edges[1:], 1):
-            if round(e, 9) in keep or i % 2 == 0:
-                nxt.append(e)
-        if len(nxt) == len(edges):
-            break
-        edges = np.array(nxt)
-    return edges
+    for a, b, k in zip(vals[:-1], vals[1:], wanted):
+        edges += list(np.linspace(a, b, int(k) + 2)[1:])
+    return np.array(edges)
 
 
 def _wall_proof(c: Constraints) -> Proof | None:
@@ -90,17 +90,21 @@ def _wall_proof(c: Constraints) -> Proof | None:
         edges.append(_axis_edges(blo[i], bhi[i], extra))
     nx, ny, nz = (len(e) - 1 for e in edges)
 
-    # Signed distance at every grid corner, per box.
+    # Signed distance at every grid corner, one box at a time (memory stays O(grid)).
     gx, gy, gz = np.meshgrid(*edges, indexing="ij")
-    corners = np.stack([gx, gy, gz], axis=-1)                      # (nx+1, ny+1, nz+1, 3)
+    corners = np.stack([gx, gy, gz], axis=-1).reshape(-1, 3)      # ((nx+1)(ny+1)(nz+1), 3)
     lo, hi = boxes_to_arrays(c.obstacles)
-    sd = points_signed_distance(corners.reshape(-1, 3), lo, hi).reshape(nx + 1, ny + 1, nz + 1, -1)
-    close = sd < cl - EPS
-    # Cell blocked by box k when all 8 corners are close to box k.
-    blocked_by = np.ones((nx, ny, nz, close.shape[-1]), dtype=bool)
-    for dx, dy, dz in product((0, 1), repeat=3):
-        blocked_by &= close[dx:dx + nx, dy:dy + ny, dz:dz + nz]
-    blocked = blocked_by.any(axis=-1)
+    blocked = np.zeros((nx, ny, nz), dtype=bool)
+    blocker = np.full((nx, ny, nz), -1, dtype=int)                 # one box that blocks the cell
+    for k in range(len(c.obstacles)):
+        close = (points_signed_distance(corners, lo[k:k + 1], hi[k:k + 1])[:, 0]
+                 < cl - EPS).reshape(nx + 1, ny + 1, nz + 1)
+        # Cell blocked by box k when all 8 corners are close to box k.
+        by_k = np.ones((nx, ny, nz), dtype=bool)
+        for dx, dy, dz in product((0, 1), repeat=3):
+            by_k &= close[dx:dx + nx, dy:dy + ny, dz:dz + nz]
+        blocker[by_k & ~blocked] = k
+        blocked |= by_k
 
     def cells_containing(p) -> list[tuple[int, int, int]]:
         idx = []
@@ -129,7 +133,7 @@ def _wall_proof(c: Constraints) -> Proof | None:
             if not all(0 <= n[i] < shape[i] for i in range(3)) or seen[n]:
                 continue
             if blocked[n]:
-                frontier_boxes.update(np.nonzero(blocked_by[n])[0].tolist())
+                frontier_boxes.add(int(blocker[n]))
                 continue
             seen[n] = True
             q.append(n)

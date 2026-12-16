@@ -94,6 +94,55 @@ def segments_min_distance(A: np.ndarray, B: np.ndarray, lo: np.ndarray, hi: np.n
     return best.min(axis=1)
 
 
+def pair_segment_box_distance(A: np.ndarray, B: np.ndarray, LO: np.ndarray, HI: np.ndarray,
+                              iters: int = TERNARY_ITERS_FAST) -> np.ndarray:
+    """Exact signed distance for p (segment, box) pairs: A, B, LO, HI all (p, 3)."""
+    D = B - A
+    tl = np.zeros(len(A))
+    th = np.ones(len(A))
+
+    def f(t: np.ndarray) -> np.ndarray:
+        P = A + t[:, None] * D
+        q = np.maximum(LO - P, P - HI)
+        return np.sqrt(np.sum(np.maximum(q, 0.0) ** 2, axis=-1)) + np.minimum(q.max(axis=-1), 0.0)
+
+    for _ in range(iters):
+        m1 = tl + (th - tl) / 3.0
+        m2 = th - (th - tl) / 3.0
+        left = f(m1) <= f(m2)
+        th = np.where(left, m2, th)
+        tl = np.where(left, tl, m1)
+    return np.minimum(np.minimum(f(np.zeros(len(A))), f(np.ones(len(A)))), f((tl + th) / 2.0))
+
+
+def segments_clear(A: np.ndarray, B: np.ndarray, lo: np.ndarray, hi: np.ndarray,
+                   threshold: float, chunk: int = 20_000) -> np.ndarray:
+    """(n,) True where segment AB keeps >= threshold from every box.
+
+    Cheap pre-filter first: the distance between the segment's bounding box and an
+    obstacle is a lower bound on the true distance, so pairs that are clearly far
+    apart skip the exact ternary search. Only nearby (segment, box) pairs run it.
+    """
+    n = len(A)
+    ok = np.ones(n, dtype=bool)
+    if lo.shape[0] == 0 or n == 0:
+        return ok
+    for s in range(0, n, chunk):
+        a, b = A[s:s + chunk], B[s:s + chunk]
+        smin, smax = np.minimum(a, b), np.maximum(a, b)
+        gap = np.maximum(np.maximum(lo[None] - smax[:, None], smin[:, None] - hi[None]), 0.0)
+        lower = np.sqrt((gap ** 2).sum(-1))                     # (c, m) lower bounds
+        # The bound is never negative, so when the bounding boxes overlap (lower == 0) the
+        # segment may pass through the box: always run the exact check then. This matters
+        # when threshold <= 0 (clearance 0), where `lower < threshold` alone is never true.
+        seg_idx, box_idx = np.nonzero((lower < threshold) | (lower <= 0.0))
+        if len(seg_idx):
+            d = pair_segment_box_distance(a[seg_idx], b[seg_idx], lo[box_idx], hi[box_idx])
+            bad = seg_idx[d < threshold]
+            ok[s + np.unique(bad)] = False
+    return ok
+
+
 # ---------- polylines ----------
 
 def dist(a: Sequence[float], b: Sequence[float]) -> float:
