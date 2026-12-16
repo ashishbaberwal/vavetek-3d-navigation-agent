@@ -1,0 +1,251 @@
+# Autonomous 3D Navigation AI Agent
+
+A command-line agent that reads a scene JSON and a plain-English request, lets an LLM choose
+tools in a loop, and writes a `result.json` that validates against `schema/result.schema.json`.
+
+The LLM only **chooses tools**: which constraints changed, which planning strategy to try next,
+when to stop. Deterministic Python computes every waypoint, length, clearance, validation
+outcome, ranking, status and the explanation text. The LLM cannot pass any of those into the result.
+
+## Setup
+
+Python 3.10+.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env        # then fill in LLM_API_KEY and LLM_MODEL
+python scripts/check_llm.py # confirms the model returns a tool call
+```
+
+`check_llm.py` sends one message with one dummy tool (`ping`). It exits 0 when a tool call comes
+back, 2 when the model replies in text only (no tool-calling support), 1 on an API or config error.
+It prints the provider, host and model, never the key.
+
+## Choosing the LLM provider
+
+Only `.env` changes; there is no provider-specific code. Both options use the same
+`openai` client, because Ollama also serves an OpenAI-compatible `/v1` API.
+
+**OpenAI-compatible endpoint** (Token Harbor, OpenAI, OpenRouter, vLLM, ...):
+
+```
+LLM_PROVIDER=openai_compatible
+LLM_BASE_URL=https://tokenharbor.ai/v1
+LLM_API_KEY=<your key>
+LLM_MODEL=<a model that supports tool calling>
+LLM_TIMEOUT_SECONDS=60
+```
+
+**Local Ollama** (no real key; `LLM_BASE_URL` defaults to `http://localhost:11434/v1`):
+
+```
+LLM_PROVIDER=ollama
+LLM_BASE_URL=http://localhost:11434/v1
+LLM_API_KEY=
+LLM_MODEL=qwen2.5:7b        # any pulled model with tool support
+```
+
+The model must support OpenAI-style tool calling; run `python scripts/check_llm.py` after
+every change. Variables already set in the shell take precedence over `.env`.
+
+## Run
+
+```bash
+python run.py --scene datasets/case_a.json \
+  --request "Find three routes and recommend the shortest." \
+  --out result.json [--session session.json] [--log logs/run.jsonl]
+```
+
+The exit code is 0 whenever a result file was written, including `infeasible` and `error` results.
+
+### The four required runs
+
+```bash
+rm -f session.json
+python run.py --scene datasets/case_a.json --session session.json \
+  --request "Find three routes and recommend the shortest." --out results/result_A.json
+python run.py --scene datasets/case_a.json --session session.json \
+  --request "Use case B obstacles and limit altitude to 4 m." --out results/result_B.json
+python run.py --scene datasets/case_a.json --session session.json \
+  --request "Now find the route with the greatest clearance among the feasible routes." \
+  --out results/result_B_clearance.json
+python run.py --scene datasets/case_c.json \
+  --request "Find the shortest route from start to goal." --out results/result_C.json
+```
+
+"Case B" in a request resolves to `case_b.json` in the folder of `--scene`. Only its obstacles
+(and scene id) are taken; every other constraint from the session is kept.
+
+## Test
+
+```bash
+pytest
+```
+
+All tests run offline with a stubbed LLM: no network, no `.env`, no key. A fixture makes
+constructing a real `openai.OpenAI` client fail. They cover:
+
+| Area | Tests |
+| --- | --- |
+| Successful run | case A gives `ok` with 3 distinct, ranked, re-validated routes |
+| Session | case A, then "case B + 4 m", then "greatest clearance": constraints kept, the 1 m gap at y = 2.5 is found, clearance ranking |
+| Invalid route | the straight line is rejected; a corner cut whose waypoints are valid but whose segment clips O1 is rejected; touching the clearance exactly is valid, 1e-5 m less is not |
+| Infeasible scene | case C gives `infeasible` / `WALL_SEPARATES_START_GOAL`; a 0.9 m slot is proven infeasible, a 1.0 m slot is not |
+| `not_found` | an impossible but unprovable distance limit uses all 12 attempts |
+| Malformed input | missing key, string coordinate, bad JSON, missing file, corrupt session: `error` / `MALFORMED_INPUT`, exit 0 |
+| Tool failure | a tool that fails twice recovers (2 `tool_retry` events); one that always fails gives `TOOL_FAILURE` after 3 retries |
+| LLM failure | timeouts/429/5xx retried 3 times with 1 s, 2 s, 4 s backoff; 401/403/404/400 not retried; persistent failure gives `LLM_FAILURE` |
+| LLM mistakes | text-only replies, unknown tool names and bad JSON are fed back; 3 in a row hand control to the guard |
+| Secrets | a fake key never appears in the log, result or session files |
+| Schema | every result produced in the tests validates against `schema/result.schema.json` |
+
+## Architecture
+
+```mermaid
+flowchart TD
+    CLI[run.py: parse args] --> SC[scene.py: load + validate scene]
+    SC -->|malformed| ERR[error result, exit 0]
+    SC --> SES[session: keep earlier constraints, revalidate earlier routes]
+    SES --> CFG[config.py: provider from .env]
+    CFG --> LOOP[loop.py: LLM tool loop]
+    LOOP <-->|messages + tool schemas / tool calls| LLM[llm.py: OpenAI-compatible client, 3 retries]
+    LOOP --> TOOLS[tools.py: dispatch, argument checks, 3 tool retries]
+    TOOLS --> UC[update_constraints]
+    TOOLS --> GEN[generate_routes = 1 attempt]
+    TOOLS --> FEAS[check_feasibility]
+    TOOLS --> FIN[finalize: status from code]
+    GEN --> PLAN[planner.py: nodes, edges, Dijkstra, alternatives]
+    PLAN --> VAL[validator.py + geometry.py: exact segment checks]
+    FEAS --> PROOF[feasibility.py: conservative cell-grid proof]
+    FIN --> RANK[ranking.py: distinct selection, ranking]
+    LOOP -->|LLM stalls or loops| GUARD[guard: code finishes the plan]
+    GUARD --> FIN
+    RANK --> OUT[output.py: result, schema check]
+    OUT --> FILES[result.json, session.json, logs/*.jsonl]
+```
+
+| Module | Job |
+| --- | --- |
+| `agent/scene.py` | Load and validate scenes; resolve "case B" to `case_b.json` |
+| `agent/geometry.py` | Signed point-box distance; exact segment-box distance by ternary search (scalar and numpy) |
+| `agent/validator.py` | Whole-route validation: structure, bounds, altitude, clearance per segment, length |
+| `agent/planner.py` | Strategies `corner_graph`, `dense_grid`, `wide_clearance` |
+| `agent/feasibility.py` | Infeasibility proofs |
+| `agent/ranking.py` | Distinctness, ranking with ties, greedy distinct selection |
+| `agent/tools.py` | Tool schemas, dispatch, retries, `finalize` status rules |
+| `agent/loop.py` | System prompt, tool loop, guards |
+| `agent/llm.py` | One client for every OpenAI-compatible endpoint, retries, `StubLLM` for tests |
+| `agent/config.py` | `.env` settings, key masking |
+| `agent/output.py` | Result building, schema check, session file, atomic writes |
+| `agent/logs.py` | JSON-lines events with key redaction |
+
+### Tools the LLM can call
+
+| Tool | Arguments | What code does |
+| --- | --- | --- |
+| `update_constraints` | `preference`, `max_altitude`, `max_distance`, `clearance`, `obstacle_case` (all optional) | Validates and merges the changes; revalidates routes already found |
+| `generate_routes` | `strategy`: `corner_graph`, `dense_grid` or `wide_clearance` | Generates, validates and stores routes; counts one attempt |
+| `check_feasibility` | none | Returns a proof of infeasibility or "unknown" |
+| `finalize` | none | Selects distinct routes, ranks them, derives the status |
+
+### How the core works
+
+**Segment validation.** The signed distance from a point to a box is
+`|max(q, 0)| + min(max(q), 0)` with `q = max(lo - p, p - hi)` per axis. It equals the
+Euclidean distance outside the box and is negative inside. It is convex, so along a straight
+segment it is a convex function of the position, and ternary search finds its exact minimum
+(100 iterations shrink the interval to about 1e-18 of the segment length) instead of sampling.
+A segment is valid when that minimum is `>= clearance - 1e-6`. The allowed space (bounds capped
+at `max_altitude`) is a box, so bounds and altitude only need checks at the waypoints.
+
+**Route generation.** Per axis, collect the start and goal values, the allowed-space limits,
+every obstacle face pushed out by the clearance and by `clearance/sqrt(2)` (nodes on the rounded
+zone around box edges), plus midpoints. Their Cartesian product, minus points too close to an
+obstacle, gives the nodes. Two nodes are joined when the exact segment check passes (all pairs
+for up to 400 nodes, otherwise 32 nearest neighbours). Dijkstra gives the shortest path; greedy
+shortcutting removes zig-zags. More routes come from re-running Dijkstra with edges near earlier
+routes made more expensive. `wide_clearance` binary-searches the largest clearance at which a path
+still exists, then plans at that clearance and lower levels. Every path is rounded and validated
+against the real constraints before it can become a route.
+
+**Distinctness.** A route is sampled every 0.02 m. It is distinct from another if some sample is
+at least 1.6 m (rule: 1.5 m) from the other route's exact polyline, in either direction. The
+distance to the exact polyline is never larger than to its samples, so this is at least as strict
+as the rule.
+
+**Ranking.** `shortest`: length ascending; `clearance`: minimum clearance descending. Values
+within 0.001 m tie; then the other metric, then fewer waypoints, then waypoint order.
+
+**Status.**
+
+| Distinct valid routes | Proof | Attempts | Status |
+| --- | --- | --- | --- |
+| 3 | - | any | `ok` |
+| 1-2 | - | 12 used | `partial` / `budget_exhausted` |
+| 0 | yes | any | `infeasible` / `proven` |
+| 0 | no | 12 used | `not_found` / `budget_exhausted` |
+| < 3 | no | some left | `finalize` refuses once and suggests another strategy; a second call makes code spend the remaining budget |
+
+**Infeasibility proof.** Reported only when (1) start or goal breaks a constraint, (2) the straight
+line is longer than `max_distance`, or (3) start and goal are disconnected on a cell grid where a
+cell is blocked only if all 8 corners are closer than the clearance to the same box. The signed
+distance is convex, so its maximum over a cell is at a corner: a blocked cell contains no valid
+point. A valid route would cross a chain of free cells, so if BFS over free cells (26-neighbour)
+cannot reach the goal, no route exists. Case C's wall is proven this way.
+
+### Failure handling
+
+| Failure | What happens |
+| --- | --- |
+| Malformed scene or session | `error` / `MALFORMED_INPUT`, LLM never called, exit 0 |
+| Missing LLM setting | `error` / `LLM_FAILURE` naming the variable |
+| Timeout, connection error, 408/409/429, 5xx | Retried at most 3 times (1 s, 2 s, 4 s + jitter, `Retry-After` up to 10 s), then `LLM_FAILURE` |
+| 400, 401, 402, 403, 404 | Not retried: `LLM_FAILURE` |
+| Unknown tool, bad JSON, invalid argument | Error message back to the LLM; state unchanged |
+| Reply without a tool call | Reminder; after 3 consecutive unusable turns the guard finishes the plan in code |
+| 20 turns without finalize | Guard finishes the plan |
+| Exception inside a tool | Same call retried at most 3 times, then `TOOL_FAILURE` |
+| Our own result fails the schema | `error` / `OTHER` with the schema messages |
+
+## Logs
+
+Each run appends JSON lines to `logs/run-<UTC time>-<id>.jsonl` (or `--log`). Events:
+`run_start`, `session`, `config` (key shown as `***`), `llm_call`, `llm_retry`, `llm_error`,
+`llm_mistake`, `tool_call`, `tool_result`, `tool_retry`, `validation` (one per candidate, with
+failed checks, length and clearance), `proof`, `decision`, `guard`, `run_end`.
+`logs/sample_run.jsonl` is a committed sample.
+
+## Assumptions
+
+- The drone is a point; routes are straight segments between waypoints.
+- `max_altitude` and the bounds together define a box of allowed space.
+- Touching the clearance is valid (tolerance 1e-6 m). No extra safety padding is added, because
+  case B's 1.0 m gap only works at exactly y = 2.5 with 0.5 m clearance.
+- Waypoints are rounded to 6 decimals before validation, so the output contains exactly the
+  route that was validated.
+- After "use case B obstacles", `scene_id` becomes `B` because the active obstacles are case B's.
+- In a session, constraints persist; attempts reset per request; routes from earlier requests are
+  revalidated against the new constraints and stay in the candidate pool ("the greatest clearance
+  among the feasible routes" refers to them).
+- With no obstacles the clearance is unbounded; it is reported as 1000.0 and the explanation says so.
+- Requests can change preference, altitude cap, distance limit, clearance and obstacle case. They
+  cannot change start, goal or bounds, or add individual obstacles.
+- `partial` always uses `budget_exhausted`: we never claim to have proven that more distinct
+  routes cannot exist.
+
+## Known limitations
+
+- Routes are the best among the generated candidates, not globally optimal. Corner nodes
+  approximate the rounded clearance zone around box edges, so the shortest route may be slightly
+  longer than the true optimum.
+- Greedy distinct selection can miss a distinct triple that exists.
+- The infeasibility proof is conservative: some impossible scenes (for example a distance limit
+  between the straight-line length and the shortest detour) report `not_found`.
+- The node count grows with the product of the axis values. Large scenes switch to a
+  32-nearest-neighbour graph and node caps, which can miss narrow passages.
+- Distinct routes may share a corridor at different heights (for example the case B gap at z = 2
+  and z = 0); they satisfy the distinctness rule but are not separate corridors.
+- The LLM can mis-read a request (for example miss a constraint). The code cannot detect that;
+  the applied constraints are always listed in `constraints_applied` and in the log.
