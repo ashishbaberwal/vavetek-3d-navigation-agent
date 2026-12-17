@@ -65,3 +65,17 @@ def test_zero_clearance_start_on_face_finds_routes(case_a):
     assert prove_infeasible(c) is None
     res = generate("corner_graph", c)
     assert res.routes and all(r.min_clearance >= -1e-6 for r in res.routes)
+
+
+@pytest.mark.parametrize("bounds_max, max_alt, box_max, route", [
+    # passage only exists 1e-6 beyond the y bound
+    ((10, 10, 5), 5, (5, 9.0000015, 6), [(1, 5, 2), (2.9, 10.0000009, 2), (6.1, 10.0000009, 2), (9, 5, 2)]),
+    # passage only exists 1e-6 above the altitude cap
+    ((10, 10, 8), 5, (5, 11, 4.0000015), [(1, 5, 2), (2.9, 5, 5.0000009), (6.1, 5, 5.0000009), (9, 5, 2)]),
+])
+def test_proof_respects_the_tolerance_band(case_a, bounds_max, max_alt, box_max, route):
+    from agent.validator import validate_route
+    c = case_a.with_changes(bounds_max=bounds_max, max_altitude=max_alt, max_distance=100.0,
+                            clearance=1.0, obstacles=(Box("O0", (4, -1, -1), box_max),))
+    assert validate_route(route, c).valid          # a valid route exists (within 1e-6)
+    assert prove_infeasible(c) is None             # so the proof must not claim infeasible

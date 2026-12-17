@@ -79,7 +79,12 @@ def _axis_edges(lo: float, hi: float, extra: list[float]) -> np.ndarray:
 def _wall_proof(c: Constraints) -> Proof | None:
     if not c.obstacles:
         return None
-    blo, bhi = allowed_box(c)
+    # The validator accepts points up to EPS outside the bounds and above the altitude cap,
+    # so the proof must search that band too: grow the allowed box by EPS on every side.
+    # A larger search region can only make the proof more cautious, never wrong.
+    lo0, hi0 = allowed_box(c)
+    blo = tuple(v - EPS for v in lo0)
+    bhi = tuple(v + EPS for v in hi0)
     cl = c.clearance
     edges = []
     for i in range(3):
