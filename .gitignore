@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 *.pyc
 *.zip
+# your own runs (README step 7)
+my_runs/
 # session files
 session*.json
 *.session.json

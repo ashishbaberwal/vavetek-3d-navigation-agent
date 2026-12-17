@@ -67,14 +67,15 @@ python scripts/run_required.py         # writes results/result_A.json, result_B.
 
 It runs the exact commands listed under [The four required runs](#the-four-required-runs), with a
 fresh session file for the A → B → B-clearance chain, and prints each status and route summary.
-`--out-dir other_folder` keeps the committed `results/` untouched.
+`--out-dir other_folder` keeps the committed `results/` untouched. The script exits 1 if any run
+ends with status `error` (for example no API key); the result files are still written.
 
 **7. Ask your own questions**
 
 ```bash
-python run.py --scene datasets/case_a.json --request "Plan a route but don't fly higher than 3 metres." --out my_result.json
-python run.py --scene datasets/case_a.json --request "Find three routes." --out r1.json --session my_session.json
-python run.py --scene datasets/case_a.json --request "A new box appeared from (2,6,0) to (3,9,6). Replan." --out r2.json --session my_session.json
+python run.py --scene datasets/case_a.json --request "Plan a route but don't fly higher than 3 metres." --out my_runs/r0.json
+python run.py --scene datasets/case_a.json --request "Find three routes." --out my_runs/r1.json --session my_runs/session.json
+python run.py --scene datasets/case_a.json --request "A new box appeared from (2,6,0) to (3,9,6). Replan." --out my_runs/r2.json --session my_runs/session.json
 ```
 
 Each run prints the status and explanation, writes the result JSON and a log in `logs/`.

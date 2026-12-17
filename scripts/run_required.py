@@ -11,7 +11,8 @@ one fresh session file, so the follow-up requests keep earlier constraints, exac
     python run.py --scene datasets/case_a.json --session <s> --request "..." --out results/result_B_clearance.json
     python run.py --scene datasets/case_c.json --request "..." --out results/result_C.json
 
-Works the same on macOS, Linux and Windows. Exit code 0 when all four result files were written.
+Works the same on macOS, Linux and Windows. Exit code 0 when all four runs succeed; 1 if any run
+failed or ended with status "error" (for example no API key). The result files are still written.
 """
 from __future__ import annotations
 
@@ -64,7 +65,11 @@ def main() -> int:
             if r["status"] == "error":
                 ok = False
                 print(f"    error: {r['error']['code']}: {r['error']['message']}")
-    print("\nAll four results written to", out_dir if ok else "(see errors above)")
+    if ok:
+        print("\nAll four results written to", out_dir)
+    else:
+        print("\nResults written to", out_dir, "but at least one run failed or returned status error; "
+              "see the messages above")
     return 0 if ok else 1
 
 
