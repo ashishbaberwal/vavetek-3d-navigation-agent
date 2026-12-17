@@ -35,7 +35,7 @@ pip install -r requirements.txt
 **3. Run the tests (offline, about 25 s)**
 
 ```bash
-pytest                                 # expected: 108 passed
+pytest                                 # expected: 109 passed
 ```
 
 **4. Configure the LLM**
@@ -44,9 +44,10 @@ pytest                                 # expected: 108 passed
 cp .env.example .env                   # Windows: copy .env.example .env
 ```
 
-Open `.env` and fill in `LLM_API_KEY` and `LLM_MODEL` for your OpenAI-compatible endpoint
-(Token Harbor by default). For a local Ollama instead, set `LLM_PROVIDER=ollama` and
-`OLLAMA_MODEL`. See [Choosing the LLM provider](#choosing-the-llm-provider).
+Open `.env` and fill in `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` for any OpenAI-compatible
+endpoint: Token Harbor (the default URL) or a free one such as Groq, Google AI Studio, Cerebras,
+Mistral, OpenRouter or GitHub Models (URLs in [Free providers](#free-providers)). For a local
+Ollama instead, set `LLM_PROVIDER=ollama` and `OLLAMA_MODEL`.
 
 **5. Check that the model can call tools**
 
@@ -121,6 +122,27 @@ LLM_TIMEOUT_SECONDS=60
 The model must support OpenAI-style tool calling; run `python scripts/check_llm.py` after
 every change. Variables already set in the shell take precedence over `.env`.
 
+### Free providers
+
+Any of these works with `LLM_PROVIDER=openai_compatible`; only `LLM_BASE_URL`, `LLM_API_KEY`
+and `LLM_MODEL` change. The model names are examples: pick any model from the provider's list
+that supports tool (function) calling, then run `python scripts/check_llm.py`.
+
+| Provider | `LLM_BASE_URL` | Key from | Example `LLM_MODEL` |
+| --- | --- | --- | --- |
+| Google AI Studio (Gemini) | `https://generativelanguage.googleapis.com/v1beta/openai` | aistudio.google.com | `gemini-2.0-flash` |
+| Groq | `https://api.groq.com/openai/v1` | console.groq.com | `llama-3.3-70b-versatile` |
+| Cerebras | `https://api.cerebras.ai/v1` | cloud.cerebras.ai | `llama-3.3-70b` |
+| Mistral | `https://api.mistral.ai/v1` | console.mistral.ai | `mistral-small-latest` |
+| OpenRouter (free tier) | `https://openrouter.ai/api/v1` | openrouter.ai/keys | a model ending in `:free` with tool support |
+| GitHub Models | `https://models.github.ai/inference` | a GitHub token with `models` permission | `openai/gpt-4o-mini` |
+| Local Ollama | set `LLM_PROVIDER=ollama`, `OLLAMA_MODEL` | none | `qwen2.5:7b` (`ollama pull qwen2.5:7b`) |
+
+The tool schemas use only the common subset of JSON Schema (no `additionalProperties`), because
+some endpoints such as Google AI Studio reject the rest; argument names and values are checked in
+code instead. Free tiers have rate limits: a 429 is retried up to 3 times with backoff, honouring
+`Retry-After`.
+
 ## Run
 
 ```bash
@@ -192,6 +214,7 @@ constructing a real `openai.OpenAI` client fail. They cover:
 | LLM failure | timeouts/429/5xx retried 3 times with 1 s, 2 s, 4 s backoff; 401/403/404/400 not retried; persistent failure gives `LLM_FAILURE` |
 | LLM mistakes | text-only replies, unknown tool names and bad JSON are fed back; 3 in a row hand control to the guard |
 | Secrets | a fake key never appears in the log, result or session files |
+| Portable tool schemas | the tool schemas use no JSON Schema keywords that some endpoints reject |
 | Provider switch | with both blocks of `.env.example` present, changing only `LLM_PROVIDER` switches endpoint and model, and the remote key is never used for Ollama |
 | Obstacle changes | a new obstacle added by request is planned around (old routes that now hit it are dropped); removing it by id restores the scene; bad ids are fed back |
 | Hostile inputs | deeply nested JSON, a 400-digit number, NaN, coordinates beyond 1e6 m, more than 200 obstacles and files over 5 MB give `MALFORMED_INPUT` |
