@@ -163,8 +163,8 @@ Its routes equal `result_A.json` because planning is deterministic; the two retr
 
 Every pair of reported routes is distinct in both directions. Checked the way the rule states
 it (0.02 m samples against 0.02 m samples), the smallest one-way separation is 1.779 m
-(`result_B_clearance.json`, R2 to R1). `logs/sample_run.jsonl` holds all five runs, including real `llm_retry` events
-(transient connection errors that recovered), two `tool_retry` events and every validation outcome.
+(`result_B_clearance.json`, R2 to R1). `logs/sample_run.jsonl` holds all five runs, including a real `llm_retry` event
+(a transient connection error that recovered), two `tool_retry` events and every validation outcome.
 
 "Case B" in a request resolves to `case_b.json` in the folder of `--scene`. Only its obstacles
 (and scene id) are taken; every other constraint from the session is kept. A request can also
