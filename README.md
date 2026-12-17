@@ -12,22 +12,88 @@ geometry in tested code makes every reported number reproducible and validated. 
 can waste attempts or misread a request (visible in `constraints_applied`), but it cannot put an
 invalid route or an invented number into the result.
 
-## Setup
+## How to run it (step by step)
 
-Python 3.10+ (tested on 3.10, 3.12 and 3.13).
+You need Python 3.10 or newer (tested on 3.10, 3.12 and 3.13) and, for the agent runs, an
+LLM endpoint that supports OpenAI-style tool calling. The tests need no LLM and no network.
+
+**1. Get the code and open a terminal in its folder**
 
 ```bash
-cd nav_agent                # the ZIP's folder, or your clone directory
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env        # then fill in LLM_API_KEY and LLM_MODEL
-python scripts/check_llm.py # confirms the model returns a tool call
+unzip nav_agent_submission.zip && cd nav_agent      # from the ZIP
+# or: git clone https://github.com/ashishbaberwal/vavetek-3d-navigation-agent && cd vavetek-3d-navigation-agent
 ```
 
-`check_llm.py` sends one message with one dummy tool (`ping`). It exits 0 when a tool call comes
-back, 2 when the model replies in text only (no tool-calling support), 1 on an API or config error.
-It prints the provider, host and model, never the key.
+**2. Create a virtual environment and install the dependencies**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate              # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+**3. Run the tests (offline, about 25 s)**
+
+```bash
+pytest                                 # expected: 108 passed
+```
+
+**4. Configure the LLM**
+
+```bash
+cp .env.example .env                   # Windows: copy .env.example .env
+```
+
+Open `.env` and fill in `LLM_API_KEY` and `LLM_MODEL` for your OpenAI-compatible endpoint
+(Token Harbor by default). For a local Ollama instead, set `LLM_PROVIDER=ollama` and
+`OLLAMA_MODEL`. See [Choosing the LLM provider](#choosing-the-llm-provider).
+
+**5. Check that the model can call tools**
+
+```bash
+python scripts/check_llm.py            # expected: "OK: tool call received: ping(...)"
+```
+
+It sends one message with one dummy tool (`ping`). Exit 0 = tool calling works, 2 = the model
+answered in text only (choose another model), 1 = API or config error (the message says which:
+bad key, unknown model, unreachable URL). It prints provider, host and model, never the key.
+
+**6. Produce the four required results with one command**
+
+```bash
+python scripts/run_required.py         # writes results/result_A.json, result_B.json,
+                                       # result_B_clearance.json, result_C.json
+```
+
+It runs the exact commands listed under [The four required runs](#the-four-required-runs), with a
+fresh session file for the A → B → B-clearance chain, and prints each status and route summary.
+`--out-dir other_folder` keeps the committed `results/` untouched.
+
+**7. Ask your own questions**
+
+```bash
+python run.py --scene datasets/case_a.json --request "Plan a route but don't fly higher than 3 metres." --out my_result.json
+python run.py --scene datasets/case_a.json --request "Find three routes." --out r1.json --session my_session.json
+python run.py --scene datasets/case_a.json --request "A new box appeared from (2,6,0) to (3,9,6). Replan." --out r2.json --session my_session.json
+```
+
+Each run prints the status and explanation, writes the result JSON and a log in `logs/`.
+
+**Troubleshooting**
+
+| You see | Meaning and fix |
+| --- | --- |
+| `config error: LLM_API_KEY is not set` (or another variable) | `.env` is missing or incomplete; repeat step 4 |
+| `authentication_failed, HTTP 401` | wrong key |
+| `not_found ... HTTP 404` | wrong model name or `LLM_BASE_URL` (it usually ends in `/v1`) |
+| `payment_required, HTTP 402` | the account or model needs credit |
+| `connection_error, after 3 retries` | endpoint unreachable (network, or Ollama not running: `ollama serve`) |
+| `not a chat completion (check LLM_BASE_URL)` | the URL answers, but it is not an OpenAI-compatible API |
+| `check_llm.py` exits 2 | the model does not support tool calling; pick another `LLM_MODEL` |
+| `ModuleNotFoundError` | the virtual environment is not active; repeat `source .venv/bin/activate` |
+
+Every failure still writes a result file with `status: "error"` and exit code 0, so a broken
+setup never looks like a successful run.
 
 ## Choosing the LLM provider
 
