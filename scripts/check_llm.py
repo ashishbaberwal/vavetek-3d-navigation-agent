@@ -27,7 +27,6 @@ PING_TOOL = {
             "type": "object",
             "properties": {"message": {"type": "string"}},
             "required": ["message"],
-            "additionalProperties": False,
         },
     },
 }

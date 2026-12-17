@@ -150,3 +150,20 @@ def test_parse_response_quirks():
     assert parse_response(SimpleNamespace(choices=[])).tool_calls == []
     r = parse_response(ok_response("generate_routes", {"strategy": "dense_grid"}))  # dict args
     assert r.tool_calls[0].arguments == '{"strategy": "dense_grid"}'
+
+
+def test_tool_schemas_use_only_portable_keywords():
+    """Some OpenAI-compatible endpoints (e.g. Google AI Studio) reject advanced JSON Schema
+    keywords such as additionalProperties; keep the tool schemas to the common subset."""
+    from agent.tools import TOOL_SCHEMAS
+    banned = {"additionalProperties", "$ref", "oneOf", "anyOf", "allOf", "const", "pattern"}
+
+    def keys(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                yield k
+                yield from keys(v)
+        elif isinstance(node, list):
+            for v in node:
+                yield from keys(v)
+    assert not banned & set(keys(TOOL_SCHEMAS))

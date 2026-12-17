@@ -23,6 +23,9 @@ from .scene import MAX_OBSTACLES, PREFERENCES, SceneError, load_obstacle_case, p
 from .state import MAX_ATTEMPTS, MAX_TOOL_RETRIES, TaskState
 from .validator import validate_route
 
+# The schemas avoid `additionalProperties` and other advanced JSON Schema keywords: some
+# OpenAI-compatible endpoints (e.g. Google AI Studio) reject them. Argument names and values
+# are checked in code instead (TOOL_ARGS in dispatch, and each tool's own validation).
 TOOL_SCHEMAS: list[dict] = [
     {"type": "function", "function": {
         "name": "update_constraints",
@@ -30,7 +33,7 @@ TOOL_SCHEMAS: list[dict] = [
             "Apply ONLY the constraint changes the user's request asks for. Omit every field the "
             "request does not mention; omitted fields keep their current values. "
             "Use obstacle_case when the user names another case's obstacles, e.g. 'case B' -> 'B'."),
-        "parameters": {"type": "object", "additionalProperties": False, "properties": {
+        "parameters": {"type": "object", "properties": {
             "preference": {"type": "string", "enum": list(PREFERENCES),
                            "description": "'shortest' or 'clearance' (greatest minimum clearance)."},
             "max_altitude": {"type": "number", "description": "Altitude cap in metres."},
@@ -41,7 +44,7 @@ TOOL_SCHEMAS: list[dict] = [
             "add_obstacles": {
                 "type": "array",
                 "description": "New axis-aligned box obstacles that appeared, added to the current set.",
-                "items": {"type": "object", "additionalProperties": False,
+                "items": {"type": "object",
                           "required": ["id", "min", "max"],
                           "properties": {
                               "id": {"type": "string"},
@@ -57,16 +60,16 @@ TOOL_SCHEMAS: list[dict] = [
             f"the {MAX_ATTEMPTS} planning attempts. corner_graph: fast, finds tight gaps, best for "
             "shortest routes. dense_grid: finer grid, finds other alternatives. wide_clearance: "
             "searches for routes with the greatest clearance."),
-        "parameters": {"type": "object", "additionalProperties": False, "required": ["strategy"],
+        "parameters": {"type": "object", "required": ["strategy"],
                        "properties": {"strategy": {"type": "string", "enum": list(planner.STRATEGIES)}}}}},
     {"type": "function", "function": {
         "name": "check_feasibility",
         "description": "Try to prove that no valid route can exist. Returns proven=true with a reason, or proven=false (unknown).",
-        "parameters": {"type": "object", "additionalProperties": False, "properties": {}}}},
+        "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
         "name": "finalize",
         "description": "Select, rank and report the routes. Code decides the status. Call when done.",
-        "parameters": {"type": "object", "additionalProperties": False, "properties": {}}}},
+        "parameters": {"type": "object", "properties": {}}}},
 ]
 TOOL_NAMES = {t["function"]["name"] for t in TOOL_SCHEMAS}
 TOOL_ARGS = {t["function"]["name"]: set(t["function"]["parameters"]["properties"]) for t in TOOL_SCHEMAS}
